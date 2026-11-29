@@ -1,7 +1,7 @@
-Save update - copy these 3 files over your project root (same folder as app.py), then restart Image Fixer:
-  ui.py, card.py, savedlg.py
+Update - copy these 4 files over your project root (same folder as app.py), then restart Image Fixer:
+  ui.py, card.py, savedlg.py, guidedlg.py (new)
 
-- "Save all edited" is now "Save all": every picture (folder: any format; replace: the edited ones).
-- Select thumbnails + Ctrl+S, or right-click a thumbnail: "Save selected"
-    separately (replace / folder, JPG PNG WEBP TIFF BMP PDF)  or  all together as one PDF.
-- The dialog shows only the options that apply to the current choice.
+- "Save all edited" is now "Save all" (every picture).
+- Save selected: select thumbnails, Ctrl+S or right-click > separately (any format) or all together as one PDF.
+- New Guide (F1 or the ? button, also Settings > Guide): every feature, chapter by chapter, Bangla / English, with search.
+  Keyboard shortcuts list: Settings > Keyboard shortcuts, or the button inside the Guide.

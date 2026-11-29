@@ -23,6 +23,7 @@ from feedback import DropOverlay, install_ripples
 from flow import ElidedLabel
 from icons import icon as _ico, style_button as _sb, label_button as _lb
 from savedlg import SaveAllDialog, SaveSelectedDialog
+from guidedlg import GuideDialog
 from jobs import JobRunner
 from updatedlg import UpdateManager
 from theme import AUTHOR, logo_pixmap, make_icon, scaled_qss
@@ -428,7 +429,7 @@ def _k(tool):
 SHORTCUT_GROUPS = (
     ("Go back / help", (
         ("Esc", "Back one step: close a text field, Compare / Preview, cancel Crop / Erase / Transform, leave the tool, deselect, leave a single picture"),
-        ("F1  or  ?", "This list"),
+        ("F1  or  ?", "The Guide (every feature, Bangla / English). This shortcut list: Settings > Keyboard shortcuts, or the button inside the Guide"),
         ("Ctrl+,", "Settings menu"),
         ("PgUp / PgDn / Home / End", "Previous / next / first / last picture"),
         ("Ctrl+Shift+P", "Add from phone"),
@@ -696,8 +697,8 @@ class MainWindow(QMainWindow):
         _sb(self.btnSettings, "settings", "Settings", "Ctrl+,")
         self.btnSettings.setMenu(self._build_menu())
         self.btnHelp = QPushButton()
-        _sb(self.btnHelp, "help", "Keyboard shortcuts", "F1  or  ?")
-        self.btnHelp.clicked.connect(self.show_shortcuts)
+        _sb(self.btnHelp, "help", "Guide", "F1  or  ?", extra_tip="Every feature explained, in Bangla and English")
+        self.btnHelp.clicked.connect(self.show_guide)
         l.insertWidget(l.indexOf(self.btnApplyAll) + 1, self.updater.badge)      # green 'New update available'
         l.addWidget(self.btnFolder)
         l.addWidget(self.btnOpenDir)
@@ -822,6 +823,9 @@ class MainWindow(QMainWindow):
         a = QAction("Choose save folder...", self)
         a.triggered.connect(self.choose_dir)
         m.addAction(a)
+        gd = QAction("Guide  (F1)...", self)
+        gd.triggered.connect(self.show_guide)
+        m.addAction(gd)
         ks = QAction("Keyboard shortcuts...", self)
         ks.triggered.connect(self.show_shortcuts)
         m.addAction(ks)
@@ -845,6 +849,10 @@ class MainWindow(QMainWindow):
         q.triggered.connect(self.quit_app)
         m.addAction(q)
         return m
+
+    def show_guide(self):
+        """F1 / the ? button: the Guide (chapters + search, Bangla / English)."""
+        GuideDialog(self, self.settings, self.show_shortcuts).exec()
 
     def show_shortcuts(self):
         """Settings > Keyboard shortcuts: every key of the program in one list."""
@@ -1137,8 +1145,8 @@ class MainWindow(QMainWindow):
         sc("Enter", cur(lambda c: c.apply_pending()), lambda: "Apply" if self._pending_active() else None)
         sc("Escape", self._escape)
         # navigation / help / quick actions
-        sc("F1", self.show_shortcuts)
-        sc("?", self.show_shortcuts)
+        sc("F1", self.show_guide)
+        sc("?", self.show_guide)
         sc("Ctrl+,", lambda: self.btnSettings.showMenu())
         sc("PgUp", lambda: self.carousel.prev())
         sc("PgDown", lambda: self.carousel.next())
