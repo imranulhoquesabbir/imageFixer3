@@ -1882,7 +1882,7 @@ class PrintStudio(QDialog):
             self.btnTransform.blockSignals(True)
             self.btnTransform.setChecked(False)
             self.btnTransform.blockSignals(False)
-            self._say("Transform works with one page per sheet. Set \"On a sheet\" to 1 first.")
+            self._say("To change pages in Transform, set \"On a sheet\" to 1 first. Changes you made are used with several pages per sheet too.")
             return
         self.model.sel = []
         self._update_tools()
@@ -1940,7 +1940,7 @@ class PrintStudio(QDialog):
                 if p.key not in self.model.lay:
                     self.model.lay[p.key] = self._default_items(p, aw, ah, mode, pct, rotate)
             lay = self.model.lay
-        elif nup == 1 and self.model.edited:                       # changed in Transform: stays in use when it is switched off
+        elif self.model.edited:                                    # changed in Transform: stays in use (also with several pages on a sheet)
             lay = {k: v for k, v in self.model.lay.items() if k in self.model.edited} or None
         self._update_count()
         sheets, self.pcopies = pl.plan(ticked, nums, nup, copies, lay)
@@ -1948,7 +1948,7 @@ class PrintStudio(QDialog):
         shown = pl.display_sheets(sheets) if nup > 1 else [(s, 1) for s in sheets]
         grid = (1, 1)
         if nup > 1 and sheets:
-            grid = pl.nup_grid(nup, aw, ah, sheets[0].pages[0].aspect)
+            grid = pl.nup_grid(nup, aw, ah, pl.cell_aspect(sheets[0].pages[0], lay, aw, ah))
         labels, self.first_sheet_of = [], {}
         for i, (s, count) in enumerate(shown):
             if nup > 1:
@@ -2574,7 +2574,8 @@ class PrintStudio(QDialog):
                          self.canvas.opt.grid, pages)
         mono = self.cbColor.currentData() == "mono"
         # the sheets keep their own list of items; a copy, so nothing can change while they are being printed
-        sheets = [pl.Sheet(s.kind, s.pages, s.nums, s.key, None if s.items is None else [dict(i) for i in s.items]) for s in self.sheets]
+        sheets = [pl.Sheet(s.kind, s.pages, s.nums, s.key, None if s.items is None else [dict(i) for i in s.items],
+                           None if not s.lay else {k: [dict(i) for i in v] for k, v in s.lay.items()}) for s in self.sheets]
         self._driver = PrintDriver(pr, sheets, seq, opt, mono, self)
         self._driver.progress.connect(self._print_progress)
         self._driver.finished.connect(self._print_finished)

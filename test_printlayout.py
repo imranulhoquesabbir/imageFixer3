@@ -94,6 +94,18 @@ img1 = pl.render_sheet(single[0], W, H, False, ppmm, opt, pl.Cache(2, True))
 dark = Image.eval(img1.crop((0, H - 80, W, H)).convert("L"), lambda v: 255 if v < 90 else 0).getbbox()
 check("page number is on the printed page", dark is not None)
 
+
+# ---------- n-up with pages changed in Transform
+pm = {p.key: p for p in pg}
+items = [{"id": 1, "pk": "p0", "cx": 40.0, "cy": 40.0, "w": 60.0, "h": 80.0, "rot": 0.0}]
+shl, _ = pl.plan(pg[:4], pl.numbering(pg, {p.key for p in pg}, True), 4, 1, {"p0": items})
+check("n-up sheet keeps the Transform layout of its page", shl[0].lay == {"p0": items})
+optl = pl.Options("fit", 100, True, pl.NumSpec(on=False), pl.nup_grid(4, 190, 277, 210/297), pm)
+imgl = pl.render_sheet(shl[0], W, H, False, ppmm, optl, pl.Cache(2))
+imgn = pl.render_sheet(sh4 := pl.plan(pg[:4], {}, 4, 1)[0][0], W, H, False, ppmm, optl, pl.Cache(2))
+check("n-up with Transform: right size and different from the plain sheet", imgl.size == (W, H) and imgl.tobytes() != imgn.tobytes())
+check("signature differs when the layout differs", shl[0].signature() != sh4.signature())
+
 # ---------- Transform maths
 it = {"id": 1, "pk": "a", "cx": 100.0, "cy": 100.0, "w": 60.0, "h": 40.0, "rot": 0.0}
 r = pl.resize_item(it, "se", 190.0, 140.0, keep_aspect=False)     # pull se corner: nw fixed at (70, 80)

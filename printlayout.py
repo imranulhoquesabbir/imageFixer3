@@ -522,6 +522,11 @@ def nup_grid(n, aw, ah, asp):
     return (best[1], best[2]) if best else (n, 1)
 
 
+def cell_aspect(page, lay, aw, ah):
+    """Width / height of what one page shows in an n-up cell: the page itself, or the whole sheet if it was changed in Transform."""
+    return (aw / float(ah)) if (lay and page.key in lay) else page.aspect
+
+
 def nup_plan(pages, n, copies):
     """Sheets for 'n pages on one sheet' + copies.  Returns (sheets = list of page lists, copies for the printer).
     The whole job fits on ONE sheet: the copies fill the empty places (1 page, 2 on a sheet, 2 copies = the page twice) and the
@@ -540,9 +545,12 @@ def nup_plan(pages, n, copies):
     return out, 1
 
 
-def nup_sheet(pages, nums, W, H, mono, ppmm, grid, spec, cache):
+def nup_sheet(pages, nums, W, H, mono, ppmm, grid, spec, cache, lay=None, pmap=None):
     """Several pages on one sheet.  Every page is fitted whole into its own cell (turned 90 degrees when that is bigger);
-    the page number sits on each page itself, smaller in the same ratio."""
+    the page number sits on each page itself, smaller in the same ratio.
+    lay = Transform layout {page key: items}: a page changed there is drawn as its whole sheet (as Transform shows it) and
+    that sheet is fitted into the cell."""
+    lay = lay or {}
     cols, rows = grid
     white = 255 if mono else (255, 255, 255)
     canvas = Image.new("L" if mono else "RGB", (W, H), white)
@@ -551,12 +559,17 @@ def nup_sheet(pages, nums, W, H, mono, ppmm, grid, spec, cache):
     k = min(1.0, math.sqrt((cw * ch) / float(W * H)))
     for i, pg in enumerate(pages[:cols * rows]):
         r, c = divmod(i, cols)
-        asp = pg.aspect
+        moved = pg.key in lay
+        asp = (W / float(H)) if moved else pg.aspect
         _, turn = _nup_fit(cw, ch, asp)
         tw, th = (ch, cw) if turn else (cw, ch)
         s = min(tw / asp, th)
         pw, ph = max(1, round(s * asp)), max(1, round(s))
-        tile = compose(cache.get(pg), pw, ph, mono, False, "fit", ppmm, 100.0, pg.dpi)     # the tile is exactly the page
+        if moved:
+            full = compose_items(W, H, mono, ppmm, lay[pg.key], pmap or {}, cache)
+            tile = full.resize((pw, ph), Image.LANCZOS)
+        else:
+            tile = compose(cache.get(pg), pw, ph, mono, False, "fit", ppmm, 100.0, pg.dpi)     # the tile is exactly the page
         n = nums[i] if i < len(nums) else None
         if spec is not None and spec.on and n is not None:
             stamp(tile, spec.text(n), spec.scaled(k), ppmm)
@@ -598,12 +611,15 @@ class Sheet:
     """One printed sheet.  kind: 'page' (one picture) | 'nup' (several pages) | 'blank' (an added empty page).
     nums = the page number of each page on it; items = Transform pictures (None = the normal way)."""
 
-    def __init__(self, kind, pages, nums, key=None, items=None):
+    def __init__(self, kind, pages, nums, key=None, items=None, lay=None):
         self.kind, self.pages, self.nums, self.key, self.items = kind, list(pages), list(nums), key, items
+        self.lay = lay or None             # n-up: {page key: Transform items} of the pages changed in Transform
 
     def signature(self):
         return (self.kind, tuple(p.key for p in self.pages), tuple(self.nums),
-                None if self.items is None else repr([(i["pk"], i["cx"], i["cy"], i["w"], i["h"], i["rot"]) for i in self.items]))
+                None if self.items is None else repr([(i["pk"], i["cx"], i["cy"], i["w"], i["h"], i["rot"]) for i in self.items]),
+                None if not self.lay else repr(sorted((k, [(i["pk"], i["cx"], i["cy"], i["w"], i["h"], i["rot"]) for i in v])
+                                                      for k, v in self.lay.items())))
 
 
 class Options:
@@ -623,7 +639,8 @@ def plan(pages, nums, nup, copies, lay=None):
     Returns (sheets, copies for the printer)."""
     if nup > 1:
         groups, pcopies = nup_plan(pages, nup, copies)
-        return [Sheet("nup", g, [nums.get(p.key) for p in g]) for g in groups], pcopies
+        return [Sheet("nup", g, [nums.get(p.key) for p in g],
+                      lay={p.key: lay[p.key] for p in g if lay and p.key in lay}) for g in groups], pcopies
     sheets = []
     for p in pages:
         items = None
@@ -658,7 +675,7 @@ def render_sheet(sheet, W, H, mono, ppmm, opt, cache):
     """The picture of one sheet, W x H pixels (ppmm = pixels per mm)."""
     spec = opt.spec
     if sheet.kind == "nup":
-        return nup_sheet(sheet.pages, sheet.nums, W, H, mono, ppmm, opt.grid, spec, cache)
+        return nup_sheet(sheet.pages, sheet.nums, W, H, mono, ppmm, opt.grid, spec, cache, sheet.lay, opt.pages)
     pg = sheet.pages[0] if sheet.pages else None
     if sheet.items is not None:
         img = compose_items(W, H, mono, ppmm, sheet.items, opt.pages, cache)
