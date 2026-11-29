@@ -3,7 +3,7 @@ the program can write.  Save selected can also put the chosen pictures together 
 import os
 
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QRadioButton, QVBoxLayout)
+                               QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
 # every format the program can write (core.save_image): (label, value).  "pdf" = one PDF file for each picture here.
 FORMATS = (("Same as the original (JPG or PNG)", "same"), ("JPG", "jpg"), ("PNG", "png"), ("WEBP", "webp"),
@@ -11,43 +11,57 @@ FORMATS = (("Same as the original (JPG or PNG)", "same"), ("JPG", "jpg"), ("PNG"
 
 
 class _BaseDialog(QDialog):
-    """The shared part: [replace originals | folder] + folder row + format + remember + buttons."""
+    """The shared part: [replace originals | folder] + folder row + format + remember + buttons.
+    Only what matters for the current choice is shown (nothing that does not apply is left on the screen), and a
+    short line says what happens / what to do next."""
 
     def _build_target(self, v, n_replace, n_other, folder, last_mode, replace_text):
         self._n_other = n_other
-        self.rbReplace = QRadioButton(replace_text)
+        self._n_replace = n_replace
+        self.targetBox = QWidget()                       # everything for 'save separately'
+        t = QVBoxLayout(self.targetBox)
+        t.setContentsMargins(0, 0, 0, 0)
+        t.setSpacing(10)
+        self.rbReplace = QRadioButton(replace_text if n_replace > 0 else "Replace the original files  (not possible here: no original file)")
         self.rbFolder = QRadioButton("Save into a folder")
         self.rbReplace.setEnabled(n_replace > 0)
         self._grp = QButtonGroup(self)
         self._grp.addButton(self.rbReplace)
         self._grp.addButton(self.rbFolder)
-        v.addWidget(self.rbReplace)
-        if n_other:
-            note = QLabel("   %d picture%s: no original file to replace (phone / clipboard, or not edited): %s go to the folder below."
-                          % (n_other, "" if n_other == 1 else "s", "it goes" if n_other == 1 else "they"))
-            note.setObjectName("muted")
-            note.setWordWrap(True)
-            v.addWidget(note)
-        v.addWidget(self.rbFolder)
-        row = QHBoxLayout()
+        t.addWidget(self.rbReplace)
+        t.addWidget(self.rbFolder)
+        self.lblNote = QLabel("")
+        self.lblNote.setObjectName("muted")
+        self.lblNote.setWordWrap(True)
+        t.addWidget(self.lblNote)
+        self.dirRow = QWidget()
+        row = QHBoxLayout(self.dirRow)
+        row.setContentsMargins(0, 0, 0, 0)
         self.edDir = QLineEdit(folder or "")
         self.edDir.setPlaceholderText("Choose a folder ...")
         self.btnBrowse = QPushButton("Browse...")
         self.btnBrowse.clicked.connect(self._browse)
         row.addWidget(self.edDir, 1)
         row.addWidget(self.btnBrowse)
-        v.addLayout(row)
-        frow = QHBoxLayout()
-        self.lblFmt = QLabel("Format")
-        frow.addWidget(self.lblFmt)
+        t.addWidget(self.dirRow)
+        self.fmtRow = QWidget()
+        frow = QHBoxLayout(self.fmtRow)
+        frow.setContentsMargins(0, 0, 0, 0)
+        frow.addWidget(QLabel("Format"))
         self.cbFmt = QComboBox()
         for text, val in FORMATS:
             self.cbFmt.addItem(text, val)
         frow.addWidget(self.cbFmt, 1)
-        v.addLayout(frow)
+        t.addWidget(self.fmtRow)
         self.chkRemember = QCheckBox("Remember this folder for every save")
         self.chkRemember.setChecked(True)
-        v.addWidget(self.chkRemember)
+        t.addWidget(self.chkRemember)
+        v.addWidget(self.targetBox)
+        self.lblPdf = QLabel("Next you choose the PDF page size and the file name.")
+        self.lblPdf.setObjectName("muted")
+        self.lblPdf.setWordWrap(True)
+        self.lblPdf.setVisible(False)
+        v.addWidget(self.lblPdf)
         if n_replace > 0 and last_mode != "folder":
             self.rbReplace.setChecked(True)
         else:
@@ -73,13 +87,22 @@ class _BaseDialog(QDialog):
     def _sync(self):
         sep = self._separate()
         folder_mode = self.rbFolder.isChecked()
-        need_dir = sep and (folder_mode or self._n_other > 0)
-        for w in (self.edDir, self.btnBrowse, self.chkRemember):
-            w.setEnabled(need_dir)
-        self.rbReplace.setEnabled(sep and self._n_replace > 0)
-        self.rbFolder.setEnabled(sep)
-        self.cbFmt.setEnabled(sep and folder_mode)
-        self.lblFmt.setEnabled(sep and folder_mode)
+        self.targetBox.setVisible(sep)
+        self.lblPdf.setVisible(not sep)
+        need_dir = folder_mode or self._n_other > 0
+        self.dirRow.setVisible(need_dir)
+        self.chkRemember.setVisible(need_dir)
+        self.fmtRow.setVisible(folder_mode)                  # a format is only chosen when saving into a folder
+        if folder_mode:
+            note = "Choose the folder and the format. Every picture becomes a new file there; the originals stay."
+        else:
+            note = "Each edited picture is written over its own original file (same format as the original)."
+            if self._n_other:
+                note += "\n%d picture%s without an original file to replace (phone / clipboard, or not edited) go%s to the folder below." % (
+                    self._n_other, "" if self._n_other == 1 else "s", "es" if self._n_other == 1 else "")
+        self.lblNote.setText(note)
+        self.lblNote.setVisible(sep)
+        self.adjustSize()
 
     def _browse(self):
         d = QFileDialog.getExistingDirectory(self, "Choose the folder", self.edDir.text() or os.path.expanduser("~"))
@@ -144,16 +167,14 @@ class SaveSelectedDialog(_BaseDialog):
         v.setSpacing(10)
         v.addWidget(QLabel("<b>%d selected picture%s</b>" % (n, "" if n == 1 else "s")))
         self.rbSep = QRadioButton("Save selected separately  (one file for each picture)")
-        self.rbPdf = QRadioButton("Save selected all together as one PDF  (one page for each picture, thumbnail order)")
+        self.rbPdf = QRadioButton("Save selected all together as one PDF  (one page for each picture, thumbnail order)"
+                                  if n > 1 else "All together as one PDF  (select 2 or more pictures)")
         self.rbPdf.setEnabled(n > 1)
         self._how = QButtonGroup(self)
         self._how.addButton(self.rbSep)
         self._how.addButton(self.rbPdf)
         v.addWidget(self.rbSep)
         v.addWidget(self.rbPdf)
-        line = QLabel("")
-        line.setFixedHeight(4)
-        v.addWidget(line)
         self._build_target(v, n_replace, n_other, folder, last_mode,
                            "Replace the original files  (%d)" % n_replace)
         self._buttons(v, "Save selected")
