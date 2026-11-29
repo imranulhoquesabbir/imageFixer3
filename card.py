@@ -1313,7 +1313,7 @@ class Card(QWidget):
         self.tfGroup = QButtonGroup(self)
         self.tfGroup.setExclusive(True)
         self.tfBtns = {}
-        for key, text, tip in (("free", "Scale / Rotate", "Resize, rotate, move (corner handle keeps the shape, Shift = free)"),
+        for key, text, tip in (("free", "Scale / Rotate", "Resize, rotate, move (Shift + corner handle keeps the original ratio)"),
                                ("skew", "Skew", "Slide a side along itself to slant the part"),
                                ("distort", "Distort", "Drag any corner or side anywhere - makes a crooked part straight"),
                                ("perspective", "Perspective", "Drag a corner: the neighbouring corners move the opposite way"),

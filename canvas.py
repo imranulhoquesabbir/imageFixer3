@@ -859,9 +859,9 @@ class ImageCanvas(QWidget):
         N = [QPointF(q) for q in S]
         idx = int(name[1])
         if name[0] == "c":
-            if mode in ("free", "skew"):                         # scale around the centre (Shift = free)
+            if mode in ("free", "skew"):                         # scale around the centre (Shift = keep the original ratio)
                 r0 = math.hypot(S[idx].x() - c0.x(), S[idx].y() - c0.y()) or 1.0
-                if self._shift_on():
+                if not self._shift_on():
                     gx = (S[idx].x() - c0.x()) * u.x() + (S[idx].y() - c0.y()) * u.y()
                     gy = (S[idx].x() - c0.x()) * v.x() + (S[idx].y() - c0.y()) * v.y()
                     px = (ip.x() - c0.x()) * u.x() + (ip.y() - c0.y()) * u.y()
@@ -2034,6 +2034,20 @@ class ImageCanvas(QWidget):
             name, r0 = self._drag[1], self._drag[2]
             l, t, r, b = r0.left(), r0.top(), r0.right(), r0.bottom()
             m = self.MIN_CROP
+            if len(name) == 2 and self._shift_on() and r0.width() > 0 and r0.height() > 0:
+                # Shift + corner: the box keeps its original ratio, the opposite corner stays where it is
+                sx = -1.0 if "l" in name else 1.0
+                sy = -1.0 if "t" in name else 1.0
+                ax = r0.right() if "l" in name else r0.left()
+                ay = r0.bottom() if "t" in name else r0.top()
+                w0, h0 = r0.width(), r0.height()
+                s = max(max(m, (ip.x() - ax) * sx) / w0, max(m, (ip.y() - ay) * sy) / h0)
+                s = max(s, m / w0, m / h0)
+                s = min(s, (ax if sx < 0 else iw - ax) / w0, (ay if sy < 0 else ih - ay) / h0)
+                bx, by = ax + sx * w0 * s, ay + sy * h0 * s
+                self._crop = QRectF(QPointF(min(ax, bx), min(ay, by)), QPointF(max(ax, bx), max(ay, by)))
+                self.update()
+                return
             if "l" in name:
                 l = self._cl(ip.x(), 0, r - m)
             if "r" in name:

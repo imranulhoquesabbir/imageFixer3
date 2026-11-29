@@ -747,7 +747,7 @@ class SheetCanvas(QWidget):
                 return
             x, y = self.to_mm(d["si"], pos)
             if d["kind"] == "size":
-                new = pl.resize_item(d["orig"], d["handle"], x, y, keep_aspect=not shift)
+                new = pl.resize_item(d["orig"], d["handle"], x, y, keep_aspect=shift)
                 it.update(w=new["w"], h=new["h"], cx=new["cx"], cy=new["cy"])
                 self.tag = "Resize  %.1f x %.1f mm" % (it["w"], it["h"])
             else:
@@ -1254,7 +1254,7 @@ class HelpDialog(QDialog):
     ROWS = (("Click", "select a picture"), ("Ctrl + click", "add / remove from the selection"),
             ("Ctrl + A", "select all on the page under the mouse"), ("Drag", "move (all selected together)"),
             ("Alt + drag", "copy (all selected together)"), ("Shift + drag", "move / copy dead straight, stays on its page"),
-            ("Corner handles", "resize  (Shift = free shape)"), ("Round handle", "turn  (Shift = 15\u00b0 steps)"),
+            ("Corner handles", "resize  (Shift = keep the ratio)"), ("Round handle", "turn  (Shift = 15\u00b0 steps)"),
             ("F  /  Fit", "fit the selected picture(s) inside the printable area"),
             ("C  /  Crop", "perspective crop of the selected picture (pull 4 corners, lossless)"),
             ("R  /  Shift + R", "turn 90\u00b0 clockwise / back"),
@@ -1903,7 +1903,7 @@ class PrintStudio(QDialog):
         self.dock.setVisible(on)
         if on:
             self.btnCrop.setEnabled(len(self.model.sel) == 1)
-        self.lblHint.setText("Drag = move  \u00b7  Shift + drag = straight  \u00b7  Alt + drag = copy  \u00b7  corners = resize  \u00b7  "
+        self.lblHint.setText("Drag = move  \u00b7  Shift + drag = straight  \u00b7  Alt + drag = copy  \u00b7  corners = resize (Shift = keep ratio)  \u00b7  "
                              "round handle = turn (Shift = 15\u00b0 steps)  \u00b7  drag onto another page to move it there  \u00b7  Del = delete"
                              if on else "")
 
