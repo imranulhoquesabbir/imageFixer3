@@ -22,7 +22,7 @@ from card import CLIP_FILES, CROP_KEYS, EXPORT_DIR, TOOL_KEYS, Card, export_path
 from feedback import DropOverlay, install_ripples
 from flow import ElidedLabel
 from icons import icon as _ico, style_button as _sb, label_button as _lb
-from savedlg import SaveAllDialog
+from savedlg import SaveAllDialog, SaveSelectedDialog
 from jobs import JobRunner
 from updatedlg import UpdateManager
 from theme import AUTHOR, logo_pixmap, make_icon, scaled_qss
@@ -70,6 +70,7 @@ class Strip(QListWidget):
     copyRequested = Signal(list)
     duplicateRequested = Signal(list)
     printRequested = Signal(list)
+    saveRequested = Signal(list)
     stepRequested = Signal(int)         # wheel over the thumbnails: +1 = next picture, -1 = previous
 
     def __init__(self):
@@ -147,17 +148,21 @@ class Strip(QListWidget):
         n = len(u)
         what = "this picture" if n == 1 else "%d pictures" % n
         m = QMenu(self)
+        a_sv = m.addAction("Save selected (%d)...\tCtrl+S" % n if n > 1 else "Save this picture...\tCtrl+S")
+        m.addSeparator()
         a_dup = m.addAction("Duplicate %s" % what)
         a_pr = m.addAction("Print %s\tCtrl+P" % what)
         m.addSeparator()
         a_rm = m.addAction("Remove %s\tDel" % what)
         a_cp = m.addAction("Copy %s\tCtrl+C" % what)
-        for a_ in (a_dup, a_pr, a_rm, a_cp):
+        for a_ in (a_sv, a_dup, a_pr, a_rm, a_cp):
             a_.setEnabled(n > 0)
         m.addSeparator()
         a_all = m.addAction("Select all\tCtrl+A")
         act = m.exec(self.viewport().mapToGlobal(pos))
-        if act is a_dup:
+        if act is a_sv:
+            self.saveRequested.emit(u)
+        elif act is a_dup:
             self.duplicateRequested.emit(u)
         elif act is a_pr:
             self.printRequested.emit(u)
@@ -439,10 +444,10 @@ SHORTCUT_GROUPS = (
         ("Ctrl+V", "Paste pictures (or a PDF) from the clipboard"),
         ("Ctrl+Shift+N", "Scan: opens the Scan window (TWAIN / WIA scanners, ID card front + back on one page; Enter there = scan)"),
         ("Ctrl+C", "Copy the picture (full quality)"),
-        ("Ctrl+S", "Save (replaces the original; asked once)"),
-        ("Ctrl+Shift+S", "Save all edited pictures"),
+        ("Ctrl+S", "Save this picture (replaces the original; asked once).  With 2 or more thumbnails selected: Save selected (separately, any format, or all together as one PDF)"),
+        ("Ctrl+Shift+S", "Save all pictures (replace the originals, or a folder, any format)"),
         ("Ctrl+P", "Print: opens Image Fixer's own print screen (preview, page numbers, pages per sheet, Transform) with the selected pictures, or with this picture. Settings > Print can switch to another program or the Windows print window"),
-        ("Right-click a thumbnail", "Duplicate, Print, Remove, Copy"))),
+        ("Right-click a thumbnail", "Save selected, Duplicate, Print, Remove, Copy"))),
     ("Undo / Redo", (
         ("Ctrl+Z", "Undo, step by step"),
         ("Ctrl+Y  or  Ctrl+Shift+Z", "Redo"))),
@@ -726,7 +731,7 @@ class MainWindow(QMainWindow):
         act("Choose save folder...", self.choose_dir)
         self.actMoreOpen = act("Open save folder", self.open_dir)
         m.addSeparator()
-        act("Save all edited...", self.save_all)
+        act("Save all...", self.save_all)
         act("All pages as one PDF", self.save_all_pdf)
         m.addSeparator()
         act("Clear all", self.clear_all)
@@ -749,7 +754,7 @@ class MainWindow(QMainWindow):
         self.btnSave.clicked.connect(lambda: self._with_loaded(self.save_card))
         self.btnSaveMore = QPushButton("\u25be")
         self.btnSaveMore.setFixedWidth(28)
-        self.btnSaveMore.setToolTip("Save as...  Save all  PDF  Print  Copy")
+        self.btnSaveMore.setToolTip("Save as...  Save all  PDF  Print  Copy   (select several thumbnails + Ctrl+S = Save selected)")
         m = QMenu(self)
 
         def act(text, fn, key=None):
@@ -760,7 +765,7 @@ class MainWindow(QMainWindow):
             m.addAction(a)
             return a
         self.actSaveAs = act("Save as...", lambda: self._with_loaded(self.save_card_as))
-        self.actSaveAll = act("Save all edited...", self.save_all)
+        self.actSaveAll = act("Save all...", self.save_all)
         self.actPdfAll = act("All pages as one PDF", self.save_all_pdf)
         self.actPrint = act("Print...\tCtrl+P", lambda: self._with_loaded(lambda c: self.print_cards(self.print_targets())))
         m.addSeparator()
@@ -973,6 +978,7 @@ class MainWindow(QMainWindow):
         self.strip.removeRequested.connect(self.remove_by_uids)
         self.strip.copyRequested.connect(self.copy_by_uids)
         self.strip.duplicateRequested.connect(self.duplicate_by_uids)
+        self.strip.saveRequested.connect(self.save_by_uids)
         self.strip.printRequested.connect(lambda uids: self.print_cards([c for c in (self._card(x) for x in uids) if c is not None]))
         self.strip.setDragEnabled(False)
         self.strip.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
@@ -1109,8 +1115,8 @@ class MainWindow(QMainWindow):
         sc("Ctrl+P", cur(lambda c: self.print_cards(self.print_targets())), "Print")
         sc("Ctrl+O", self.choose_files)
         sc("Ctrl+N", self.open_blank)
-        sc("Ctrl+S", cur(self.save_card), "Save")
-        sc("Ctrl+Shift+S", self.save_all, "Save all edited")
+        sc("Ctrl+S", self.save_smart, "Save")
+        sc("Ctrl+Shift+S", self.save_all, "Save all")
         # history
         sc("Ctrl+Z", cur(lambda c: c.undo_step()), "Undo")
         sc("Ctrl+Y", cur(lambda c: c.redo_step()), "Redo")
@@ -1708,20 +1714,19 @@ class MainWindow(QMainWindow):
             self.lblCount.setText("%d / %d" % (i + 1, n) if n else "")
         self.btnPrev.setEnabled(n > 1 and i > 0)
         self.btnNext.setEnabled(n > 1 and i < n - 1)
-        unsaved = sum(1 for c in self.carousel.cards if c.is_unsaved()) if n else 0
-        label = "Save all edited (%d)" % unsaved if unsaved else "Save all edited"
+        label = "Save all (%d)" % n if n else "Save all"
         if hasattr(self, "actSaveAll"):                       # the Save v menu in the top bar
-            self.actSaveAll.setText("Save all edited (%d)..." % unsaved if unsaved else "Save all edited...")
-            self.actSaveAll.setEnabled(unsaved > 0)
+            self.actSaveAll.setText("Save all (%d)..." % n if n else "Save all...")
+            self.actSaveAll.setEnabled(n > 0)
             self.actPdfAll.setEnabled(n > 0)
             for w in (self.btnSave, self.btnSaveMore):
                 w.setEnabled(n > 0)
             self.btnApplyAll.setEnabled(n > 1)
-        if (label, unsaved, n) != getattr(self, "_saveall_key", None):
-            self._saveall_key = (label, unsaved, n)
+        if (label, n) != getattr(self, "_saveall_key", None):
+            self._saveall_key = (label, n)
             for c in (self.carousel.cards if n else []):      # (was done for EVERY picture on every call: slow with many)
                 c.btnSaveAll.setText(label)
-                c.btnSaveAll.setEnabled(unsaved > 0)
+                c.btnSaveAll.setEnabled(n > 0)
         self.btnClear.setEnabled(n > 0)
         self.btnPageL.setEnabled(n > 1 and i > 0)
         self.btnPageR.setEnabled(n > 1 and i < n - 1)
@@ -2363,7 +2368,9 @@ class MainWindow(QMainWindow):
     #   Save        = the picture replaces its original file.  A picture that has no file of its own (phone, clipboard)
     #                 goes to the remembered save folder (asked once, then used every time until it is changed).
     #   Save as     = choose folder, name and format (JPG / PNG / PDF); that folder is remembered.
-    #   Save all    = replace the originals, or a folder (choose / remembered).
+    #   Save all    = EVERY open picture: replace the originals (edited ones), or a folder, in any format.
+    #   Save selected = the selected thumbnails (Ctrl+S with 2+ selected, or right-click): separately (replace / folder,
+    #                 any format) or all together as ONE PDF.
     BASIC = (".jpg", ".jpeg", ".png")
 
     def _basic_ext(self, card):
@@ -2509,37 +2516,89 @@ class MainWindow(QMainWindow):
         same = os.path.abspath(path) == os.path.abspath(card.path) and card.can_replace()
         self._write_job([(card, path, same)], "Saving " + os.path.basename(path))
 
-    def save_all(self):
-        """Save all: replace the originals or a folder - chosen in the dialog, remembered."""
+    def save_smart(self):
+        """Ctrl+S: two or more selected thumbnails = Save selected; otherwise Save for the picture that is open."""
         if self._busy():
             return
-        todo = [c for c in self.carousel.cards if c.is_unsaved()]
-        if not todo:
-            self.say("Nothing to save: no edited picture.")
-            return
-        n_rep = sum(1 for c in todo if c.can_replace())
-        n_all = len(self.carousel.cards)
-        dlg = SaveAllDialog(self, len(todo), n_rep, self._dir(), self.settings.value("saveall_mode", "replace", type=str),
-                            n_all=n_all)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        r = dlg.result_values()
-        self.settings.setValue("saveall_mode", r["mode"])
-        folder = r["folder"]
-        if folder and r["remember"]:
-            self.settings.setValue("save_dir", folder)
-            self._refresh_dir()
-        if r["mode"] == "replace" and not self._confirm_replace(n_rep):
-            return
-        if r["mode"] == "folder" and r.get("all"):                 # every open picture, not only the edited ones
-            todo = list(self.carousel.cards)
+        sel = self.strip.uids() if hasattr(self, "strip") else []
+        if len(sel) >= 2:
+            self.save_by_uids(sel)
+        else:
+            self._with_current(self.save_card)
+
+    def _plan_entries(self, cards, r):
+        """cards + the dialog's answers (mode / folder / fmt) -> [(card, path, replace)]."""
         taken, entries = set(), []
-        for c in todo:
+        for c in cards:
             if r["mode"] == "replace" and c.can_replace():
                 entries.append((c, c.path, True))
             else:
-                entries.append((c, self._folder_path(c, folder, r["fmt"] if r["mode"] == "folder" else "same", taken), False))
-        self._write_job(entries, ("Saving %d PDF files" if r["fmt"] == "pdf" and r["mode"] == "folder" else "Saving %d pictures") % len(entries))
+                entries.append((c, self._folder_path(c, r["folder"], r["fmt"] if r["mode"] == "folder" else "same", taken), False))
+        return entries
+
+    def _remember_target(self, r):
+        self.settings.setValue("saveall_mode", r["mode"])
+        if r["folder"] and r["remember"]:
+            self.settings.setValue("save_dir", r["folder"])
+            self._refresh_dir()
+
+    def _job_label(self, entries, r):
+        if r["mode"] == "folder" and r["fmt"] == "pdf":
+            return "Saving %d PDF files" % len(entries)
+        return "Saving %d pictures" % len(entries)
+
+    def save_all(self):
+        """Save all: every open picture - replace the originals (the edited ones) or a folder, in any format."""
+        if self._busy():
+            return
+        cards = list(self.carousel.cards)
+        if not cards:
+            self.say("There is no picture to save.")
+            return
+        edited = [c for c in cards if c.is_unsaved()]
+        n_rep = sum(1 for c in edited if c.can_replace())
+        n_other = sum(1 for c in cards if (c.is_unsaved() or c.origin != "file") and not c.can_replace())
+        dlg = SaveAllDialog(self, len(cards), len(edited), n_rep, n_other, self._dir(), self.settings.value("saveall_mode", "replace", type=str))
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        r = dlg.result_values()
+        self._remember_target(r)
+        if r["mode"] == "replace":
+            # not edited + has its own file = identical to the file already: nothing to write.  The rest is written.
+            todo = [c for c in cards if c.is_unsaved() or c.origin != "file"]
+            if not todo:
+                self.say("Nothing to replace: no picture is edited.")
+                return
+            if any(c.can_replace() for c in todo) and not self._confirm_replace(sum(1 for c in todo if c.can_replace())):
+                return
+        else:
+            todo = cards
+        entries = self._plan_entries(todo, r)
+        self._write_job(entries, self._job_label(entries, r))
+
+    def save_by_uids(self, uids):
+        """Save selected (the selected thumbnails, in thumbnail order): separately, or together as one PDF."""
+        if self._busy():
+            return
+        cards = [c for c in (self._card(u) for u in uids) if c is not None]
+        if not cards:
+            return
+        n_rep = sum(1 for c in cards if c.can_replace())
+        dlg = SaveSelectedDialog(self, len(cards), n_rep, len(cards) - n_rep, self._dir(),
+                                 self.settings.value("saveall_mode", "replace", type=str),
+                                 self.settings.value("saveselected_how", "separate", type=str))
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        r = dlg.result_values()
+        self.settings.setValue("saveselected_how", r["how"])
+        if r["how"] == "pdf":
+            self.save_all_pdf(cards, "Save the selected pictures as one PDF", "Selected.pdf")
+            return
+        self._remember_target(r)
+        if r["mode"] == "replace" and n_rep and not self._confirm_replace(n_rep):
+            return
+        entries = self._plan_entries(cards, r)
+        self._write_job(entries, self._job_label(entries, r))
 
     def _pdf_mode(self):
         items = ["Same shape as the picture (nothing cut or padded)", "A4 paper (turned to fit each picture)",
@@ -2554,11 +2613,12 @@ class MainWindow(QMainWindow):
         self.settings.setValue("pdf_mode", mode)
         return mode
 
-    def save_all_pdf(self):
-        """Every open picture = one page, in thumbnail order."""
+    def save_all_pdf(self, cards=None, title="Save all pages as one PDF", name="Pages.pdf"):
+        """Every open picture (or the given ones) = one page, in thumbnail order."""
         if self._busy():
             return
-        cards = list(self.carousel.cards)
+        if not isinstance(cards, (list, tuple)):             # (a menu / button passes a 'checked' flag here)
+            cards = list(self.carousel.cards)
         if not cards:
             self.say("There is no picture to save.")
             return
@@ -2572,8 +2632,8 @@ class MainWindow(QMainWindow):
             mode, spec = self._pdf_mode(), None
             if mode is None:
                 return
-        start = os.path.join(self._dir() or os.path.expanduser("~"), "Pages.pdf")
-        path, _ = QFileDialog.getSaveFileName(self, "Save all pages as one PDF", start, "PDF document (*.pdf)")
+        start = os.path.join(self._dir() or os.path.expanduser("~"), name)
+        path, _ = QFileDialog.getSaveFileName(self, title, start, "PDF document (*.pdf)")
         if not path:
             return
         if not path.lower().endswith(".pdf"):
