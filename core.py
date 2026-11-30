@@ -170,6 +170,20 @@ def _smooth(x):
     return x * x * (3.0 - 2.0 * x)
 
 
+# numpy is slow when it reduces over a tiny last axis (3 = R, G, B).  Plain channel arithmetic gives the same numbers
+# 3-5x faster, and the live preview (sliders) spends most of its time there.
+def _sum3(a):
+    return a[..., 0] + a[..., 1] + a[..., 2]
+
+
+def _min3(a):
+    return np.minimum(np.minimum(a[..., 0], a[..., 1]), a[..., 2])
+
+
+def _max3(a):
+    return np.maximum(np.maximum(a[..., 0], a[..., 1]), a[..., 2])
+
+
 # -------------------------------------------------------------- adjustments
 # An adjustment is a plain dict, so it can be copied for undo:
 #   colour : {"type":"color","target":[L,a,b],"tol":30,"k":100,"feather":0,...}
@@ -337,7 +351,7 @@ def fill_background(rgb, valid):
     nb_level = max(base, min(3, L))
     nb = _up(out[nb_level][: -(-H // (1 << nb_level)), : -(-W // (1 << nb_level))], H, W)
     # second pass: trust only pixels that look like the background around them (ignores nearby text / lines)
-    d = np.abs(rgbf - nb).sum(2)
+    d = _sum3(np.abs(rgbf - nb))
     w2 = (v * np.exp(-(d / 45.0) ** 2)).astype(np.float32)
     out2, _ = _fill_pyramid(rgbf * w2[..., None], w2, {base})
     F = out2[base]
@@ -383,7 +397,7 @@ def _saturate(x, sat, vib=0):
     d = x - gray
     s = np.float32(max(0.0, sat / 100.0))
     if vib:
-        mx, mn = x.max(2), x.min(2)
+        mx, mn = _max3(x), _min3(x)
         S = np.clip((mx - mn) / np.maximum(mx, 1.0), 0.0, 1.0)
         v = vib / 100.0
         s = s * (1.0 + v * (1.0 - S) * 1.5 if v > 0 else 1.0 + v * S)       # weak colours first / strong ones first
@@ -393,7 +407,7 @@ def _saturate(x, sat, vib=0):
     if float(s.max()) > 1.0:                                                 # room left before a channel clips
         inv = np.float32(1.0) / np.maximum(np.abs(d), np.float32(1e-3))
         lim = np.where(d > 0, np.float32(255.0) - gray, gray) * inv               # how far each channel may still go
-        m = np.maximum(lim.min(2), 1.0)
+        m = np.maximum(_min3(lim), 1.0)
         m2, s2 = m * m, s * s
         soft = s * m / np.sqrt(np.sqrt(s2 * s2 + m2 * m2))                    # smooth minimum of the wish and the room
         s = np.where(s > 1.0, np.maximum(soft, 1.0), s).astype(np.float32)      # never weaker than the original
@@ -412,6 +426,14 @@ def min_filter(a, k, use_max=False):
     """k x k minimum (or maximum) of a 2-D / 3-D array (same shape back)."""
     if k <= 1:
         return a
+    if k % 2 == 1 and a.dtype in (np.uint8, np.uint16, np.int16, np.float32, np.float64) and a.ndim in (2, 3):
+        try:
+            import cv2
+            ker = np.ones((k, k), np.uint8)
+            r = cv2.dilate(np.ascontiguousarray(a), ker) if use_max else cv2.erode(np.ascontiguousarray(a), ker)
+            return r if r.ndim == a.ndim else r.reshape(a.shape)
+        except Exception:
+            pass
     op = np.maximum if use_max else np.minimum
     p, r = _shift_stack(a, k)
     H, W = a.shape[:2]
@@ -534,9 +556,9 @@ def unmix_ink(x, P, ink, w, r, tol):
     Edges fade out smoothly, paper texture stays, nothing gets a new colour.  r = 0..1 how much to remove."""
     u = ink[None, None, :] - P
     v = x - P
-    uu = (u * u).sum(2) + 1e-3
-    al = (v * u).sum(2) / uu
-    perp = np.sqrt(np.maximum(((v - al[..., None] * u) ** 2).sum(2), 0.0))
+    uu = _sum3(u * u) + 1e-3
+    al = _sum3(v * u) / uu
+    perp = np.sqrt(np.maximum(_sum3((v - al[..., None] * u) ** 2), 0.0))
     t = max(14.0, tol * 1.1)
     gate = 1.0 - _smooth((perp - t) / t)
     gate *= _smooth(np.sqrt(uu) / 45.0)
@@ -599,7 +621,7 @@ def _fit_gamut(x, Y=None):
     Y = np.clip(Y, 0.0, 255.0)[..., None]
     d = x - Y
     lim = np.where(d > 0, (255.0 - Y) / np.maximum(d, 1e-3), Y / np.maximum(-d, 1e-3))
-    k = np.clip(lim.min(2, keepdims=True), 0.0, 1.0)
+    k = np.clip(_min3(lim)[..., None], 0.0, 1.0)
     return Y + d * k
 
 
@@ -700,7 +722,7 @@ def _newsprint(x, g, s, keep):
     t1 = 238.0 - 92.0 * s                                   # at / above this the pixel is white
     t0 = t1 - (38.0 + 34.0 * (1.0 - keep))                   # at / below this nothing changes
     m = _smooth((L - t0) / max(1.0, t1 - t0))
-    mx, mn = x.max(2), x.min(2)
+    mx, mn = _max3(x), _min3(x)
     S = (mx - mn) / np.maximum(mx, 1.0)
     prot = 1.0 - 0.92 * _smooth((S - 0.22) / 0.30) * (1.0 - _smooth((L - 215.0) / 30.0))   # strong colours (a red box) stay
     return x + (255.0 - x) * (m * prot)[..., None]
@@ -747,7 +769,7 @@ def apply_shadow_manual(x, g, l):
         x = _newsprint(x, g, n / 100.0, l.get("news_keep", 50) / 100.0)
     k = l.get("shlift", 0) / 100.0
     if k > 0:
-        v = x.max(2) / 255.0
+        v = _max3(x) / 255.0
         w = _smooth((v - 0.16) / 0.34)                      # deep ink (dark) is left alone
         x = x + (255.0 - x) * (k * w)[..., None]
     wh = l.get("white", 0)
@@ -1441,7 +1463,7 @@ def _unmix_stamp(reg, F, hard):
         return None
     x = np.log(np.maximum(reg.astype(np.float32), 1.0) / np.maximum(F.astype(np.float32), 1.0))
     A = np.maximum(-x, 0.0)                              # how much each channel is darkened by ink (>= 0)
-    mag = np.sqrt((A ** 2).sum(2))
+    mag = np.sqrt(_sum3(A ** 2))
     # chroma of the removed pixels must exist (else it is not a coloured stamp: the old method handles it)
     chroma = np.sqrt(((A - A.mean(2, keepdims=True)) ** 2).sum(2))
     est = hm & (mag > 0.08)
@@ -1517,7 +1539,7 @@ def _unmix_stamp(reg, F, hard):
 def _ink_like(reg, F):
     """Pixels that clearly differ from the paper estimate F (dark / coloured: writing, lines, stamps)."""
     diff = reg.astype(np.float32) - F.astype(np.float32)
-    d = np.abs(diff).sum(2)
+    d = _sum3(np.abs(diff))
     # adaptive: grainy / ash paper has more noise than clean white paper, so the limit follows the picture's own noise,
     # but a faint (light blue, pencil) stroke must still count as ink - else it leaks into the fill as a bluish smear
     thr = float(np.clip(3.2 * float(np.median(d)) + 4.0, 12.0, 22.0))
@@ -1553,9 +1575,9 @@ def _grow_over_halo(reg, hole, reach=26):
         return hole, None
     F2 = fill_background(reg, far.astype(np.float32)).astype(np.float32)
     sm = np.asarray(Image.fromarray(reg).filter(ImageFilter.GaussianBlur(1.2)), dtype=np.float32)
-    dev = np.abs(sm - F2).sum(2)
+    dev = _sum3(np.abs(sm - F2))
     thr = max(6.0, 3.0 * float(np.median(dev[far])) + 3.0)
-    g = sm.sum(2)
+    g = _sum3(sm)
     gx = np.abs(np.diff(g, axis=1, prepend=g[:, :1]))
     gy = np.abs(np.diff(g, axis=0, prepend=g[:1, :]))
     smooth = np.maximum(gx, gy) < 45.0
@@ -1584,7 +1606,7 @@ def _refine_valid(reg, valid, F):
     Only used when enough clean paper is left; otherwise the old valid mask is returned."""
     diff = reg.astype(np.float32) - F
     L = diff.mean(2)
-    tint = np.abs(diff - L[..., None]).sum(2)                # colour shift away from the paper tone
+    tint = _sum3(np.abs(diff - L[..., None]))                # colour shift away from the paper tone
     ok = valid > 0.5
     if int(ok.sum()) < 200:
         return valid
@@ -1922,6 +1944,7 @@ def quick_select(lab, stroke, tol=28.0):
     ys, xs = np.nonzero(stroke > 0.5)
     if ys.size == 0:
         return np.zeros((H, W), np.float32)
+    import cv2
     margin = int(max(60, 0.3 * max(H, W)))
     y0, y1 = max(0, int(ys.min()) - margin), min(H, int(ys.max()) + 1 + margin)
     x0, x1 = max(0, int(xs.min()) - margin), min(W, int(xs.max()) + 1 + margin)
@@ -1937,17 +1960,18 @@ def quick_select(lab, stroke, tol=28.0):
     seed = st & cand
     if not seed.any():
         seed = st
-    cur = Image.fromarray((seed * 255).astype(np.uint8))
-    allow = Image.fromarray((cand * 255).astype(np.uint8))
-    prev_n = int(seed.sum())
+    cur = seed.astype(np.uint8)
+    allow = cand.astype(np.uint8)
+    prev_n = int(cur.sum())
+    ker = np.ones((5, 5), np.uint8)
     for _ in range(max(6, margin // 2)):               # grow only through matching pixels (stays connected)
-        nxt = ImageChops.multiply(cur.filter(ImageFilter.MaxFilter(5)), allow)
-        n = int(np.count_nonzero(np.asarray(nxt)))
+        nxt = cv2.dilate(cur, ker) & allow
+        n = int(np.count_nonzero(nxt))
         cur = nxt
         if n == prev_n:
             break
         prev_n = n
-    region = np.asarray(cur, dtype=np.float32) / 255.0
+    region = cur.astype(np.float32)
     region = np.maximum(region * soft, st.astype(np.float32))
     region = np.asarray(Image.fromarray((region * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.8)),
                         dtype=np.float32) / 255.0
