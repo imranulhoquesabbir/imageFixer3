@@ -3,14 +3,19 @@
   * Width and height follow each other (lock = the shape stays); untick the lock to stretch.
   * mm / cm / inch need a dpi (how many pixels make one inch).  Default = the global dpi (Settings > Units).
   * "Percent" buttons for the quick jobs (50 %, 200 % ...), a "Paper" list (A0-A8, B, Letter, Legal, photo, ID ...).
-  * the estimated file size (JPEG / PNG) is shown live, measured on a sample of the real picture.
-Returns (width px, height px, dpi) through run(), or None when cancelled.
+  * a Format list (JPG / PNG / WEBP / TIFF / BMP / PDF): the EXACT file size of that format is shown.  The picture is really
+    resized and encoded in the background (the same code Save uses), so the number is the size of the file you get.
+  * "Save as..." writes the picture at the chosen size, in the chosen format, straight from this box (the page itself
+    is not changed - use "Resize" for that).
+Returns (width px, height px, dpi) through run(), or None when cancelled.  After run(), save_path (or None) is the file the
+person asked to write with "Save as...".
 """
-import io
+import os
+import threading
 
-from PIL import Image
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox,
-                               QVBoxLayout)
+from PySide6.QtCore import QSettings, QTimer, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                               QSpinBox, QVBoxLayout)
 
 import core
 import units
@@ -34,37 +39,30 @@ PAPERS = (
 )
 
 
-def _sample_bytes_per_px(img):
-    """How many bytes one pixel costs when the picture is saved (JPEG q98 4:4:4, PNG), measured on a small sample of the
-    REAL picture, so a photo and a flat scan give very different answers.  Returns (jpeg, png) or None."""
-    try:
-        im = img.convert("RGB") if img.mode not in ("RGB", "L") else img
-        side = 384
-        if im.width > side or im.height > side:           # the middle of the picture, 1:1 (resizing would change the detail)
-            l, t = (im.width - side) // 2, (im.height - side) // 2
-            im = im.crop((max(0, l), max(0, t), min(im.width, l + side), min(im.height, t + side)))
-        n = float(im.width * im.height)
-        out = []
-        for fmt, kw in (("JPEG", dict(quality=98, subsampling=0, optimize=True)), ("PNG", dict(compress_level=6))):
-            b = io.BytesIO()
-            im.save(b, fmt, **kw)
-            out.append(b.tell() / n)
-        return out[0], out[1]
-    except Exception:
-        return None
+# (label, extension, file dialog filter)
+FORMATS = (("JPG", ".jpg", "JPG picture (*.jpg)"), ("PNG", ".png", "PNG picture (*.png)"),
+           ("WEBP", ".webp", "WEBP picture (*.webp)"), ("TIFF", ".tif", "TIFF picture (*.tif)"),
+           ("BMP", ".bmp", "BMP picture (*.bmp)"), ("PDF", ".pdf", "PDF document (*.pdf)"))
 
 
 def fmt_bytes(n):
-    n = float(n)
+    """12.34 KB / 2.41 MB, and the exact byte count: 2,527,331 bytes."""
+    n = int(n)
     if n < 1024 * 1024:
-        return "%.0f KB" % max(1.0, n / 1024.0)
-    if n < 1024 * 1024 * 1024:
-        return "%.1f MB" % (n / 1024.0 / 1024.0)
-    return "%.2f GB" % (n / 1024.0 ** 3)
+        human = "%.2f KB" % (n / 1024.0)
+    elif n < 1024 ** 3:
+        human = "%.2f MB" % (n / 1024.0 / 1024.0)
+    else:
+        human = "%.2f GB" % (n / 1024.0 ** 3)
+    return "%s  (%s bytes)" % (human, format(n, ","))
 
 
 class ResizeDialog(QDialog):
-    def __init__(self, size, parent=None, dpi=None, image=None):
+    _sized = Signal(int, object)               # (request number, bytes | error text) - from the measuring thread
+
+    def __init__(self, size, parent=None, dpi=None, image=None, render=None, src=None, name="picture"):
+        """image = the page (only its size matters when render is given).  render = a function that makes the FINAL picture
+        (all edits applied); it is called in a worker thread.  src = the original file (its colour profile is kept)."""
         super().__init__(parent)
         self.setWindowTitle("Resize picture")
         self._w0, self._h0 = int(size[0]), int(size[1])
@@ -72,7 +70,14 @@ class ResizeDialog(QDialog):
         self._dpi = int(dpi or units.get_dpi())
         self._busy = False
         self.result_value = None
-        self._bpp = _sample_bytes_per_px(image) if image is not None else None   # (jpeg, png) bytes per pixel
+        self._image, self._render, self._src, self._name = image, render, src, name
+        self._full = None                      # the final picture, made once (in the worker) and reused
+        self._lock = threading.Lock()          # one measurement at a time
+        self._req = 0                          # number of the newest measurement; older answers are dropped
+        self._cache = {}                       # (w, h, dpi, ext) -> bytes
+        self._closed = False
+        self.save_path = None
+        self._prefs = QSettings("ImageFixer", "ImageFixer")
         root = QVBoxLayout(self)
         root.setSpacing(10)
         self.lblNow = QLabel("")
@@ -131,17 +136,35 @@ class ResizeDialog(QDialog):
         row2.addWidget(self.cmbPaper, 1)
         root.addLayout(row2)
 
+        row3 = QHBoxLayout()
+        row3.addWidget(QLabel("Format"))
+        self.cmbFmt = QComboBox()
+        for label, ext, _flt in FORMATS:
+            self.cmbFmt.addItem(label, ext)
+        last = str(self._prefs.value("resize_fmt", ".jpg"))
+        self.cmbFmt.setCurrentIndex(max(0, self.cmbFmt.findData(last)))
+        self.cmbFmt.setToolTip("The file format. The size shown below is the real size of a file in this format.")
+        row3.addWidget(self.cmbFmt, 1)
+        root.addLayout(row3)
+
         self.lblNew = QLabel("")
         self.lblNew.setWordWrap(True)
         self.lblNew.setStyleSheet("font-weight: 600;")
         root.addWidget(self.lblNew)
+        self.lblSize = QLabel("")
+        self.lblSize.setWordWrap(True)
+        self.lblSize.setStyleSheet("font-weight: 600;")
+        root.addWidget(self.lblSize)
         btns = QHBoxLayout()
         btns.addStretch(1)
         self.btnCancel = QPushButton("Cancel")
+        self.btnSave = QPushButton("Save as...")
+        self.btnSave.setToolTip("Write the picture at this size, in the chosen format, to a file. The page itself is not changed.")
         self.btnOk = QPushButton("Resize")
         self.btnOk.setProperty("accent", True)
         self.btnOk.setDefault(True)
         btns.addWidget(self.btnCancel)
+        btns.addWidget(self.btnSave)
         btns.addWidget(self.btnOk)
         root.addLayout(btns)
         self.setMinimumWidth(420)
@@ -153,6 +176,14 @@ class ResizeDialog(QDialog):
         units.UnitStore.get().changed.connect(self._summary)
         self.btnCancel.clicked.connect(self.reject)
         self.btnOk.clicked.connect(self._ok)
+        self.btnSave.clicked.connect(self._save_as)
+        self.cmbFmt.currentIndexChanged.connect(self._fmt_changed)
+        self._sized.connect(self._on_sized)
+        self._timer = QTimer(self)                # the real size is measured when the numbers stop changing
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(350)
+        self._timer.timeout.connect(self._measure)
+        self.finished.connect(self._on_finished)
         self._summary()
 
     # ------------------------------------------------------------------ helpers
@@ -219,14 +250,94 @@ class ResizeDialog(QDialog):
         self.lblNew.setText("New: %d x %d px   =   %s x %s   (%s x %s)   %.0f%%" % (
             w, h, units.fmt(wm, "mm", self._dpi), units.fmt(hm, "mm", self._dpi),
             units.fmt(wm, "in", self._dpi), units.fmt(hm, "in", self._dpi), pct))
-        if self._bpp:
-            self.lblNew.setText(self.lblNew.text() + "\nFile size (estimate):  JPEG ~%s    PNG ~%s    (now: JPEG ~%s, PNG ~%s)" % (
-                fmt_bytes(w * h * self._bpp[0]), fmt_bytes(w * h * self._bpp[1]),
-                fmt_bytes(self._w0 * self._h0 * self._bpp[0]), fmt_bytes(self._w0 * self._h0 * self._bpp[1])))
         too_big = max(w, h) > core.MAX_UPSCALE_SIDE
         self.btnOk.setEnabled(not too_big)
+        self.btnSave.setEnabled(not too_big)
         if too_big:
             self.lblNew.setText(self.lblNew.text() + "\nToo big. The limit is %d px on the long side." % core.MAX_UPSCALE_SIDE)
+            self.lblSize.setText("")
+            self._req += 1
+            return
+        self._size_start()
+
+    # ------------------------------------------------------------------ exact file size
+    def _ext(self):
+        return self.cmbFmt.currentData() or ".jpg"
+
+    def _fmt_name(self):
+        return self.cmbFmt.currentText()
+
+    def _fmt_changed(self, _i):
+        self._prefs.setValue("resize_fmt", self._ext())
+        self._size_start()
+
+    def _size_start(self):
+        """Show the exact size at once when it is already known, otherwise measure it (after a short pause)."""
+        w, h = self._px()
+        self._req += 1
+        key = (w, h, self._dpi, self._ext())
+        if key in self._cache:
+            self._timer.stop()
+            self.lblSize.setText("File size (%s, exact):  %s" % (self._fmt_name(), fmt_bytes(self._cache[key])))
+            return
+        self.lblSize.setText("File size (%s):  measuring ..." % self._fmt_name())
+        self._timer.start()
+
+    def _measure(self):
+        w, h = self._px()
+        ext, dpi, req = self._ext(), self._dpi, self._req
+        threading.Thread(target=self._measure_work, args=(req, w, h, dpi, ext), daemon=True).start()
+
+    def _measure_work(self, req, w, h, dpi, ext):
+        """Worker thread: make the final picture once, resize it exactly as Resize does, write it in the format, measure."""
+        try:
+            with self._lock:
+                if self._closed or req != self._req:             # a newer number was typed meanwhile
+                    return
+                if self._full is None:
+                    self._full = self._render() if self._render is not None else self._image
+                img = core.resized_for_save(self._full, (w, h), dpi)
+                n = core.encoded_size(img, ext, src=self._src)
+            out = (n, (w, h, dpi, ext))
+        except Exception as ex:
+            out = ("%s" % ex, None)
+        try:
+            self._sized.emit(req, out)
+        except RuntimeError:                                      # the box was closed
+            pass
+
+    def _on_sized(self, req, out):
+        n, key = out
+        if key is not None:
+            self._cache[key] = n
+        if req != self._req or self._closed:
+            return
+        if key is None:
+            self.lblSize.setText("File size (%s):  could not be measured (%s)" % (self._fmt_name(), n))
+        else:
+            self.lblSize.setText("File size (%s, exact):  %s" % (self._fmt_name(), fmt_bytes(n)))
+
+    def _on_finished(self, _r):
+        self._closed = True
+        self._req += 1
+        self._timer.stop()
+
+    def _save_as(self):
+        """Ask for the file name, then close the box: the caller writes the file (in the background) at this size."""
+        w, h = self._px()
+        ext = self._ext()
+        flt = [f for _l, e, f in FORMATS if e == ext][0]
+        start_dir = str(self._prefs.value("resize_save_dir", "")) or os.path.expanduser("~")
+        stem = os.path.splitext(self._name)[0] or "picture"
+        path, _f = QFileDialog.getSaveFileName(self, "Save as %s" % self._fmt_name(), os.path.join(start_dir, stem + ext), flt)
+        if not path:
+            return
+        if os.path.splitext(path)[1].lower() != ext:
+            path = os.path.splitext(path)[0] + ext
+        self._prefs.setValue("resize_save_dir", os.path.dirname(path))
+        self.save_path = path
+        self.result_value = (w, h, self._dpi)
+        self.accept()
 
     def _ok(self):
         w, h = self._px()

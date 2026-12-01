@@ -2781,10 +2781,15 @@ class Card(QWidget):
             self._go_move()
         import resizedlg
         base, alpha = self.base, self.alpha
-        got = resizedlg.ResizeDialog(base.size, self.window(), image=base).run()
+        dlg = resizedlg.ResizeDialog(base.size, self.window(), image=base, render=self.render_source(), src=self.path,
+                                     name=self.name)
+        got = dlg.run()
         if got is None:
             return
         w, h, dpi = got
+        if dlg.save_path:                      # "Save as..." in the box: a file at this size / format, the page stays as it is
+            self._save_resized_copy(dlg.save_path, (w, h), dpi)
+            return
         if (w, h) == tuple(base.size):
             if dpi and base.info.get("dpi", (0,))[0] != dpi:       # only the dpi changed: the pixels stay as they are
                 base.info["dpi"] = (float(dpi), float(dpi))
@@ -2796,6 +2801,22 @@ class Card(QWidget):
         self._fx_hint = {"title": "Resized", "detail": lambda: "%d \u00d7 %d px  (%d dpi)" % (self.base.size[0], self.base.size[1], dpi)}
         self._edit_base("Resizing", lambda progress: core.resize_to(base, size, dpi=dpi), keep_sel=False, refit=True,
                         alpha_make=am, palpha_make=pm)
+
+    def _save_resized_copy(self, path, size, dpi):
+        """Resize box > Save as...: writes the picture (all edits) at this size in the format of the file name.  The same
+        functions the box used to measure the file size are used here, so the size shown is the size of this file."""
+        make, src_path = self.render_source(), self.path
+
+        def work(progress):
+            progress(0.2, "resizing")
+            img = core.resized_for_save(make(), size, dpi)
+            progress(0.7, "writing the file")
+            core.save_image(img, path, src=src_path)
+            return os.path.getsize(path)
+
+        def done(n):
+            self.message.emit("Saved: %s  (%d x %d px, %.2f KB)" % (path, size[0], size[1], n / 1024.0))
+        self._job("Saving " + os.path.basename(path), work, done)
 
     def upscale(self):
         """The Upscale button: the picture (the page, or the picture layer being edited) gets UPSCALE_STEP times bigger and

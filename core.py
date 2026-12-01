@@ -1821,6 +1821,26 @@ def save_image(img, path, src=None, fast=False):
         img.save(path, "PNG", compress_level=1 if fast else 6, **kw)
 
 
+def resized_for_save(img, size, dpi=None):
+    """The picture exactly as Resize + Save would give it (same resampling, same dpi).  Used by the Resize box so the file
+    size it shows and the file it writes come from the very same code."""
+    return resize_to(img, size, dpi=dpi)
+
+
+def encoded_size(img, ext, src=None):
+    """Exact number of bytes of the file save_image() writes for this picture in this format (ext = '.jpg', '.png' ...).
+    The file is really written (to a temporary folder) and measured, so the answer is not an estimate."""
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp(prefix="if_size_")
+    try:
+        p = os.path.join(d, "size" + ext)
+        save_image(img, p, src=src)
+        return os.path.getsize(p)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 # ------------------------------------------------------------------- selection
 # A selection is a float32 mask (0..1) at preview size, or None = nothing selected (edits act on the whole picture).
 def resize_mask(m, size):
