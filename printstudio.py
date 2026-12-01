@@ -1488,6 +1488,7 @@ class PrintStudio(QDialog):
             fv.addWidget(QLabel(label))
             sp = QDoubleSpinBox()
             sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+            sp.setProperty("nobtn", True)
             sp.setKeyboardTracking(False)
             sp.setMaximumWidth(84)
             sp.editingFinished.connect(lambda n=name: self._field_edited(n))

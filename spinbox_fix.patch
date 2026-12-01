@@ -1,0 +1,167 @@
+--- orig/imageFixer3-main/theme.py	2026-12-01 07:28:25.000000000 +0000
++++ imageFixer3-main/theme.py	2026-12-01 17:16:24.880449954 +0000
+@@ -1,6 +1,9 @@
+ """Look and feel: colours, style sheet, app icon, eyedropper cursor."""
++import os
++import tempfile
++
+ from PySide6.QtCore import Qt, QPointF, QRectF
+-from PySide6.QtGui import (QBrush, QColor, QCursor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen,
++from PySide6.QtGui import (QBrush, QColor, QCursor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
+                            QPixmap, QPolygonF)
+ 
+ ACCENT = "#6366f1"
+@@ -108,6 +111,34 @@
+     return QCursor(pm, 2, 2)
+ 
+ 
++
++def _make_arrows():
++    """Little arrow pictures for the number boxes and drop-down lists (a style sheet can only show arrows from files).
++    Drawn once at start into a temp folder; returns the folder with forward slashes, ready for url(...)."""
++    d = os.path.join(tempfile.gettempdir(), "imagefixer_ui")
++    try:
++        os.makedirs(d, exist_ok=True)
++        for name, up, color in (("up", True, "#b4bcd0"), ("down", False, "#b4bcd0"),
++                                ("up_off", True, "#4d5468"), ("down_off", False, "#4d5468")):
++            img = QImage(20, 20, QImage.Format.Format_ARGB32)
++            img.fill(Qt.GlobalColor.transparent)
++            p = QPainter(img)
++            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
++            p.setPen(QPen(QColor(color), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
++            if up:
++                p.drawPolyline(QPolygonF([QPointF(5.5, 12.5), QPointF(10, 8), QPointF(14.5, 12.5)]))
++            else:
++                p.drawPolyline(QPolygonF([QPointF(5.5, 7.5), QPointF(10, 12), QPointF(14.5, 7.5)]))
++            p.end()
++            img.save(os.path.join(d, name + ".png"), "PNG")
++    except Exception:
++        pass
++    return d.replace("\\", "/")
++
++
++_ARROW_DIR = _make_arrows()
++
++
+ QSS = """
+ * { font-family: "Segoe UI"; font-size: 13px; color: #e8eaed; }
+ QMainWindow, QDialog, QMessageBox { background: #0e1116; }
+@@ -147,7 +178,29 @@
+ QPushButton[tab="true"]:checked { background: transparent; color: white; border-bottom: 2px solid #818cf8; }
+ QProgressBar { background: #222836; border: none; border-radius: 4px; height: 8px; text-align: center; }
+ QProgressBar::chunk { background: #6366f1; border-radius: 4px; }
+-QDoubleSpinBox, QComboBox { background: #1a1f2b; border: 1px solid #30374a; border-radius: 8px; padding: 5px 8px; }
++QDoubleSpinBox, QSpinBox, QComboBox { background: #1a1f2b; border: 1px solid #30374a; border-radius: 8px; padding: 5px 8px; }
++QSpinBox, QDoubleSpinBox { padding-right: 26px; min-width: 66px; selection-background-color: #4f46e5; }
++QSpinBox[nobtn="true"], QDoubleSpinBox[nobtn="true"] { padding-right: 8px; min-width: 0px; }
++QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 22px;
++  border-left: 1px solid #30374a; border-bottom: 1px solid #30374a; border-top-right-radius: 7px; background: #222836; margin: 1px 1px 0px 0px; }
++QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 22px;
++  border-left: 1px solid #30374a; border-bottom-right-radius: 7px; background: #222836; margin: 0px 1px 1px 0px; }
++QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover { background: #343c58; }
++QSpinBox::up-button:pressed, QDoubleSpinBox::up-button:pressed, QSpinBox::down-button:pressed, QDoubleSpinBox::down-button:pressed { background: #4f46e5; }
++QSpinBox[nobtn="true"]::up-button, QSpinBox[nobtn="true"]::down-button, QDoubleSpinBox[nobtn="true"]::up-button, QDoubleSpinBox[nobtn="true"]::down-button { width: 0px; border: none; }
++QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("@ARROWS@/up.png"); width: 12px; height: 12px; }
++QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("@ARROWS@/down.png"); width: 12px; height: 12px; }
++QSpinBox::up-arrow:disabled, QSpinBox::up-arrow:off, QDoubleSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:off { image: url("@ARROWS@/up_off.png"); }
++QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:off { image: url("@ARROWS@/down_off.png"); }
++QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled { color: #5d6475; background: #151922; border-color: #232838; }
++QComboBox { padding-right: 28px; min-height: 18px; }
++QComboBox::drop-down { subcontrol-origin: border; subcontrol-position: center right; width: 24px; border: none; border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
++QComboBox::drop-down:hover { background: #2b3246; }
++QComboBox::down-arrow { image: url("@ARROWS@/down.png"); width: 12px; height: 12px; }
++QComboBox::down-arrow:disabled { image: url("@ARROWS@/down_off.png"); }
++QComboBox QAbstractItemView { background: #171b24; border: 1px solid #30374a; border-radius: 6px; padding: 3px; outline: 0;
++  selection-background-color: #2b3246; selection-color: #ffffff; }
++QComboBox QAbstractItemView::item { min-height: 22px; padding: 2px 8px; border-radius: 5px; }
+ QPushButton[flat="true"] { background: transparent; border: none; padding: 4px 8px; color: #9aa3b8; }
+ QPushButton[flat="true"]:hover { color: white; background: #1f2535; }
+ QPushButton#nav { font-size: 20px; padding: 2px 12px; }
+@@ -224,6 +277,9 @@
+ """
+ 
+ 
++QSS = QSS.replace("@ARROWS@", _ARROW_DIR)
++
++
+ def scaled_qss(factor, compact=False):
+     """The style sheet with every font size multiplied (interface size setting).
+     compact = small window: tighter button padding and slightly smaller text, so more fits."""
+@@ -233,7 +289,8 @@
+         q = (q.replace("padding: 4px 10px;", "padding: 2px 6px;")
+               .replace("padding: 5px 8px;", "padding: 3px 6px;")
+               .replace("QMenu::item { padding: 4px 14px 4px 10px;", "QMenu::item { padding: 3px 12px 3px 8px;")
+-              .replace("QPushButton#nav { font-size: 20px; padding: 2px 12px; }", "QPushButton#nav { font-size: 20px; padding: 2px 8px; }"))
++              .replace("QPushButton#nav { font-size: 20px; padding: 2px 12px; }", "QPushButton#nav { font-size: 20px; padding: 2px 8px; }")
++              .replace("QComboBox { padding-right: 28px; min-height: 18px; }", "QComboBox { padding-right: 26px; min-height: 16px; }"))
+         factor = factor * 0.94
+     if abs(factor - 1.0) < 0.01:
+         return q
+--- orig/imageFixer3-main/resizedlg.py	2026-12-01 07:28:25.000000000 +0000
++++ imageFixer3-main/resizedlg.py	2026-12-01 17:16:34.135910494 +0000
+@@ -98,9 +98,12 @@
+         mn = units.px_to_mm(1, self._dpi)
+         self.spW = units.UnitSpin(0, mn, mx, own_dpi=self._dpi)
+         self.spH = units.UnitSpin(0, mn, mx, own_dpi=self._dpi)
++        self.spW.setMinimumWidth(130)
++        self.spH.setMinimumWidth(130)
+         self.spW.set_px(self._w0)
+         self.spH.set_px(self._h0)
+         self.cmbUnit = units.UnitPicker()
++        self.cmbUnit.setMinimumWidth(84)
+         self.chkLock = QCheckBox("Keep the shape (no stretching)")
+         self.chkLock.setChecked(True)
+         grid.addWidget(QLabel("Width"), 0, 0)
+@@ -114,6 +117,7 @@
+         self.spDpi.setValue(self._dpi)
+         self.spDpi.setSuffix(" dpi")
+         self.spDpi.setKeyboardTracking(False)
++        self.spDpi.setMinimumWidth(120)
+         self.spDpi.setToolTip("Pixels per inch. It decides how many pixels a size in mm / cm / inch makes, and it is written into the saved file.")
+         grid.addWidget(QLabel("Resolution"), 3, 0)
+         grid.addWidget(self.spDpi, 3, 1)
+@@ -136,6 +140,7 @@
+         self.spPct.setRange(1, 1000)
+         self.spPct.setSuffix(" %")
+         self.spPct.setKeyboardTracking(False)
++        self.spPct.setMinimumWidth(96)
+         rs.addWidget(self.slScale, 1)
+         rs.addWidget(self.spPct)
+         root.addLayout(rs)
+@@ -174,6 +179,7 @@
+         self.spQ = QSpinBox()
+         self.spQ.setRange(10, 100)
+         self.spQ.setKeyboardTracking(False)
++        self.spQ.setMinimumWidth(80)
+         self.spQ.setToolTip("JPG / WEBP / PDF quality. %d is what the normal Save uses. Lower = smaller file." % Q_DEFAULT)
+         self.slQ.setValue(Q_DEFAULT)
+         self.spQ.setValue(Q_DEFAULT)
+@@ -187,7 +193,9 @@
+         self.spTarget.setDecimals(0)
+         self.spTarget.setValue(100)
+         self.spTarget.setKeyboardTracking(False)
++        self.spTarget.setMinimumWidth(96)
+         self.cmbTUnit = QComboBox()
++        self.cmbTUnit.setMinimumWidth(72)
+         self.cmbTUnit.addItem("KB", 1024)
+         self.cmbTUnit.addItem("MB", 1024 * 1024)
+         self.btnFit = QPushButton("Fit to size")
+@@ -219,7 +227,7 @@
+         btns.addWidget(self.btnSave)
+         btns.addWidget(self.btnOk)
+         root.addLayout(btns)
+-        self.setMinimumWidth(420)
++        self.setMinimumWidth(480)
+ 
+         self.spW.valueChanged.connect(lambda _v: self._edited("w"))
+         self.spH.valueChanged.connect(lambda _v: self._edited("h"))
+--- orig/imageFixer3-main/printstudio.py	2026-12-01 07:28:25.000000000 +0000
++++ imageFixer3-main/printstudio.py	2026-12-01 17:16:24.881392176 +0000
+@@ -1488,6 +1488,7 @@
+             fv.addWidget(QLabel(label))
+             sp = QDoubleSpinBox()
+             sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
++            sp.setProperty("nobtn", True)
+             sp.setKeyboardTracking(False)
+             sp.setMaximumWidth(84)
+             sp.editingFinished.connect(lambda n=name: self._field_edited(n))
