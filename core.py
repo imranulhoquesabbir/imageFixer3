@@ -1792,12 +1792,14 @@ def source_meta(path):
     return meta
 
 
-def save_image(img, path, src=None, fast=False):
+def save_image(img, path, src=None, fast=False, quality=None):
     """src = path of the original file (optional): its dpi and colour profile are written into the new file.
     fast = a temporary file for printing / copying / dragging: PNG is packed lightly (several times faster to write,
     the picture is exactly the same, the file is only bigger).
+    quality (optional, 1-100): JPG / WEBP / PDF only; the default is 98 (95 inside a PDF).
     EXIF is not copied on purpose: the picture is already turned upright, a copied orientation tag would turn it twice."""
     e = os.path.splitext(path)[1].lower()
+    q = 98 if quality is None else max(1, min(100, int(quality)))
     meta = source_meta(src) if src and os.path.isfile(src) else {}
     kw = {"dpi": meta.get("dpi", (EXPORT_DPI, EXPORT_DPI))}
     own = img.info.get("dpi") if hasattr(img, "info") else None            # set by Resize: the size the person chose
@@ -1808,15 +1810,18 @@ def save_image(img, path, src=None, fast=False):
     if e in (".jpg", ".jpeg", ".bmp", ".pdf"):
         img = flatten(img)                                                      # these formats have no transparency
     if e in (".jpg", ".jpeg"):
-        img.save(path, "JPEG", quality=98, subsampling=0, optimize=True, **kw)   # 4:4:4 keeps thin text sharp
+        img.save(path, "JPEG", quality=q, subsampling=0, optimize=True, **kw)   # 4:4:4 keeps thin text sharp
     elif e == ".webp":
-        img.save(path, "WEBP", quality=98, method=6, **({"icc_profile": kw["icc_profile"]} if "icc_profile" in kw else {}))
+        img.save(path, "WEBP", quality=q, method=6, **({"icc_profile": kw["icc_profile"]} if "icc_profile" in kw else {}))
     elif e in (".tif", ".tiff"):
         img.save(path, "TIFF", compression="tiff_lzw", **kw)
     elif e == ".bmp":
         img.save(path, "BMP")
     elif e == ".pdf":
-        save_pdf([img], path)
+        if quality is None:
+            save_pdf([img], path)
+        else:
+            save_pdf([img], path, quality=q)
     else:
         img.save(path, "PNG", compress_level=1 if fast else 6, **kw)
 
@@ -1827,7 +1832,7 @@ def resized_for_save(img, size, dpi=None):
     return resize_to(img, size, dpi=dpi)
 
 
-def encoded_size(img, ext, src=None):
+def encoded_size(img, ext, src=None, quality=None):
     """Exact number of bytes of the file save_image() writes for this picture in this format (ext = '.jpg', '.png' ...).
     The file is really written (to a temporary folder) and measured, so the answer is not an estimate."""
     import shutil
@@ -1835,7 +1840,7 @@ def encoded_size(img, ext, src=None):
     d = tempfile.mkdtemp(prefix="if_size_")
     try:
         p = os.path.join(d, "size" + ext)
-        save_image(img, p, src=src)
+        save_image(img, p, src=src, quality=quality)
         return os.path.getsize(p)
     finally:
         shutil.rmtree(d, ignore_errors=True)
