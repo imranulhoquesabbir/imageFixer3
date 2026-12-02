@@ -6219,7 +6219,8 @@ class Card(QWidget):
         self.roundBox.setVisible(key in ROUND_KEYS)
         self.tfBox.setVisible(key == "transform")
         self.cropBox.setVisible(key in ("crop", "persp"))
-        self.optsB.setVisible(sel_t or key in MOVE_KEYS)
+        self.optsB.setVisible(sel_t or key in MOVE_KEYS or key == "pick")   # Eyedropper: its picked color is a selection too,
+                                                                           # so Deselect / Outline on-off must be there
         self.modeBox.setVisible(sel_t)
         self.sizeBox.setVisible(key in ("quick", "brush", "erase_brush", "deselect", "paint"))
         self.chkNodes.setVisible(key == "paint")
