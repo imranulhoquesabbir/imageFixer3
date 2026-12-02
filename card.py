@@ -893,6 +893,7 @@ class Card(QWidget):
         self._auto_back = False                    # a picture was opened only to crop it: go back to the page afterwards
         self._focus_id = None
         self._hl_key = None
+        self._pick_pending = False                  # an Eyedropper pick is being turned into a selection
         self.clone_src = None
         self.clone_off = None
         self._size_init = False
@@ -1834,14 +1835,20 @@ class Card(QWidget):
         gl2.addWidget(fw)
         self.fillOpacity = SliderRow("Fill opacity", 1, 100, 100, None,
                                      "How strongly the color covers: 100% = solid, less = see-through.\n"
-                                     "The slider only shows a live preview: the picture changes when you press Fill.", "%")
+                                     "First press Fill (or Alt+Backspace). After that, moving this slider shows the new opacity live.", "%")
         gl2.addWidget(self.fillOpacity)
-        self.chkFillPrev = QCheckBox("Live preview on the picture")
+        self.chkFillPrev = QCheckBox("Live opacity after Fill")
         self.chkFillPrev.setChecked(True)
-        self.chkFillPrev.setToolTip("Shows the fill (color + opacity) over the selection while you change it. "
-                                    "Nothing is changed until you press 'Fill'.")
+        self.chkFillPrev.setToolTip("Nothing is previewed before you press 'Fill'.  After Fill, moving the opacity slider\n"
+                                    "changes the fill you just made, live (it stays one Undo step).")
         gl2.addWidget(self.chkFillPrev)
-        self._fill_armed = True
+        self._fill_sess = None                       # the fill that was just made (the slider can still change its opacity)
+        self._fill_busy = False
+        self._fill_again = False
+        self._fill_tick = QTimer(self)               # small pause while the slider moves: one re-render, not hundreds
+        self._fill_tick.setSingleShot(True)
+        self._fill_tick.setInterval(90)
+        self._fill_tick.timeout.connect(self._fill_tweak)
         brow = QHBoxLayout()
         brow.setSpacing(6)
         self.btnFill = QPushButton("Fill  (Alt+\u232b)")
@@ -1871,9 +1878,7 @@ class Card(QWidget):
         lay.addStretch(1)
         self.stackPages.addWidget(pg)
         self.btnFill.clicked.connect(self.fill_selection)
-        self.fillOpacity.changed.connect(lambda _v=0: self._fill_prev_changed())
-        self.chkFillPrev.toggled.connect(lambda _on=False: self._fill_prev_changed())
-        self.stackPages.currentChanged.connect(lambda _i=0: self._update_fill_preview())
+        self.fillOpacity.changed.connect(self._fill_opacity_moved)
         self.btnRemoveStamp.clicked.connect(self.delete_selection)
         self.swatch.clicked.connect(self._pick_fill)
         self.btnPickFill.clicked.connect(self._eyedrop_fill)
@@ -2444,27 +2449,55 @@ class Card(QWidget):
             self.edHex.setText("#%02X%02X%02X" % (r, g, b))
         if getattr(self, "_prefs_ready", False):
             self._save_fill_pref()
-        self._fill_prev_changed()
 
-    def _fill_prev_changed(self):
-        """Colour / opacity / switch changed: the preview is live again (it is off right after a fill was made)."""
-        self._fill_armed = True
-        self._update_fill_preview()
+    # ---- Fill: nothing is shown before the click.  After Fill the opacity slider re-makes that same fill live.
+    def _fill_sess_ok(self):
+        s = self._fill_sess
+        return (s is not None and self._loaded and self.chkFillPrev.isChecked()
+                and self.base is s["cur"] and self.sel is s["sel"] and self.ctx == s["ctx"])
 
-    def _update_fill_preview(self):
-        """The Color tab shows what 'Fill selection' will do, over the selection, before it is pressed."""
-        if not hasattr(self, "chkFillPrev") or not hasattr(self, "canvas"):
+    def _fill_begin_session(self, base0, alpha0, sel, rgb, ctx):
+        """Called when a Fill is in the picture: remember the picture from BEFORE it, so the slider can redo it."""
+        self._fill_sess = {"base0": base0, "alpha0": alpha0, "sel": sel, "rgb": tuple(rgb), "ctx": ctx, "cur": self.base}
+
+    def _fill_opacity_moved(self, _v=0):
+        if self._fill_sess_ok():
+            self._fill_tick.start()
+
+    def _fill_tweak(self):
+        if not self._fill_sess_ok():
             return
-        on = (getattr(self, "_loaded", False) and self._fill_armed and self.chkFillPrev.isChecked()
-              and self.sel is not None and self.stackPages.currentIndex() == self.TAB_COLOR)
-        if on:
-            self.canvas.set_fill_preview(self.fill_rgb, self.fillOpacity.value() / 100.0)
-        else:
-            self.canvas.set_fill_preview(None, 1.0)
+        if self._fill_busy:                          # still drawing the last one: do the newest value right after it
+            self._fill_again = True
+            return
+        s = self._fill_sess
+        make, alpha_fill = self._fill_makers(s["base0"], s["alpha0"], s["sel"], s["rgb"], self.fillOpacity.value() / 100.0)
+        self._fill_busy = True
 
-    def _fill_applied(self):
-        self._fill_armed = False                      # the fill is in the picture now: no second layer of the same colour on top
-        self._update_fill_preview()
+        def after():
+            self._fill_busy = False
+            s["cur"] = self.base
+            if self._fill_again:
+                self._fill_again = False
+                self._fill_tick.start()
+
+        def fail(_m=None):
+            self._fill_busy = False
+            self._fill_again = False
+        # checkpoint=False: the undo step made by 'Fill' is reused, so Undo goes back to BEFORE the fill
+        self._edit_base("Filling", make, alpha_make=alpha_fill if s["alpha0"] is not None else None,
+                        checkpoint=False, merge=True, after=after, fail=fail)
+
+    def _fill_makers(self, base, alpha, sel, rgb, fop):
+        def make(progress):
+            return core.fill_region(base, self._mask_img(sel, base.size), rgb, fop)
+
+        def alpha_fill(progress):
+            m = self._mask_img(sel, alpha.size)
+            if fop < 0.999:
+                m = m.point(lambda v, f=fop: int(v * f + 0.5))
+            return ImageChops.lighter(alpha, m)
+        return make, alpha_fill
 
     def _set_fill(self, rgb):
         self.fill_rgb = tuple(int(v) for v in rgb)
@@ -3193,6 +3226,12 @@ class Card(QWidget):
         return deco(out) if deco is not None else out
 
     def _show_highlight(self, focus, mask):
+        if focus is not None and (self._pick_pending or (self.sel is not None and self.sel is getattr(self, "_pick_sel_ref", None))):
+            focus, mask = None, None                 # a picked color IS the selection now: no second (blue) outline on top of it
+            if self._hl_key != "pick-selected":
+                self._hl_key = "pick-selected"
+                self.canvas.set_highlight(None)
+            return
         key = None if focus is None else (focus["id"], core.adj_key(focus), self._sel_ver)
         if key == self._hl_key:
             return
@@ -5696,12 +5735,14 @@ class Card(QWidget):
         if self.sel is not None and self.sel is not mine:
             return
         prev, lab0, cache, a0 = self.prev, self._lab, self._cache, copy.deepcopy(adj)
+        self._pick_pending = True                        # until the selection is there: no blue outline flashing first
 
         def work(progress):
             lab = lab0 if lab0 is not None else core.rgb_to_lab(prev)
             return core.get_mask(prev, a0, lab, cache), lab
 
         def done(r):
+            self._pick_pending = False
             mask, lab = r
             if self.prev is not prev:
                 return
@@ -5715,10 +5756,11 @@ class Card(QWidget):
             self.sel = new
             self._pick_sel_ref = new
             self._sel_changed()
-            self._fill_armed = False                     # do not hide the picked color under the fill preview; moving the fill color / opacity turns it on
-            self._update_fill_preview()
             self._sel_feedback("add", None)
-        self._job("Selecting this color", work, done)
+
+        def fail(_m=None):
+            self._pick_pending = False
+        self._job("Selecting this color", work, done, fail)
 
     def _remove_adj(self, aid):
         self._checkpoint()
@@ -5767,7 +5809,6 @@ class Card(QWidget):
     def _sel_changed(self):
         self._sel_ver += 1
         self.canvas.set_selection(self.sel)
-        self._fill_prev_changed()
         self._update_ring()
         self._hl_key = None
         self._sel_label()
@@ -5837,6 +5878,8 @@ class Card(QWidget):
         was_pick = self.sel is getattr(self, "_pick_sel_ref", None)
         self.sel = None
         self._pick_sel_ref = None
+        if was_pick:
+            self._clear_focus()                      # no outline of the picked color stays behind
         if was_pick and self.adjs and not core.active_adjs(self.adjs):     # picked colors nobody moved a slider of: gone with the selection
             self.adjs = []
             self.colors.rebuild(self.adjs)
@@ -6101,21 +6144,15 @@ class Card(QWidget):
         if self.sel is None:
             self._warn("Nothing is selected. Select something first.")
             return
-        sel, base, rgb = self.sel, self.base, self.fill_rgb
+        sel, base, rgb, alpha, ctx0 = self.sel, self.base, self.fill_rgb, self.alpha, self.ctx
+        self._fill_sess = None                       # a new Fill starts a new live-opacity session
+        self._fill_tick.stop()
         self._fx_hint = {"rect": self._sel_bbox(), "detail": "#%02X%02X%02X" % tuple(rgb)}
+        make, alpha_fill = self._fill_makers(base, alpha, sel, rgb, self.fillOpacity.value() / 100.0)
 
-        fop = self.fillOpacity.value() / 100.0
-
-        def make(progress):
-            return core.fill_region(base, self._mask_img(sel, base.size), rgb, fop)
-        alpha = self.alpha
-
-        def alpha_fill(progress):
-            m = self._mask_img(sel, alpha.size)
-            if fop < 0.999:
-                m = m.point(lambda v, f=fop: int(v * f + 0.5))
-            return ImageChops.lighter(alpha, m)
-        self._edit_base("Filling", make, alpha_make=alpha_fill if alpha is not None else None, after=self._fill_applied)
+        def after():
+            self._fill_begin_session(base, alpha, sel, rgb, ctx0)
+        self._edit_base("Filling", make, alpha_make=alpha_fill if alpha is not None else None, after=after)
 
     # ---------------------------------------------------------------- tools
     def choose_tool(self, key):
