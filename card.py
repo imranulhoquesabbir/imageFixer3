@@ -115,7 +115,7 @@ HINTS = {
     "paint": "Paint with the fill color (swatch on the right; also in the Color tab).  With a selection the color goes ONLY inside it, "
              "without a selection you can paint anywhere on the page.  Size / Opacity / Softness like a paint brush.",
     "view": "Hand: drag the picture.  (Hold Space and drag in any tool, or Ctrl + wheel to zoom)",
-    "pick": "Click a color in the picture (ink, stamp, text): its slider appears in the Color tab.",
+    "pick": "Click a spot in the picture: its color becomes the fill color.",
     "quick": "Brush over an object: the selection grows to its edges.  Shift = add,  Alt = subtract.",
     "brush": "Paint the area to select.  Shift = add,  Alt = subtract.",
     "deselect": "Paint over a part that was selected by mistake: it is taken out of the selection, but only what looks like "
@@ -169,7 +169,7 @@ TOOL_KEYS = {"brush": "B", "rect": "M", "ellipse": "Shift+M", "lasso": "L", "col
              "move": "V", "copy": "Shift+V", "transform": "Ctrl+T",
              "erase_brush": "E", "erase_rect": "Shift+E", "erase_ellipse": "Ctrl+E", "erase_lasso": "Alt+E",
              "crop": "C", "persp": "S", "crop_circle": "Shift+C", "crop_oval": "Ctrl+Shift+C", "crop_round": "Alt+C",
-             "pick": "I", "paint": "P", "view": "H"}
+             "paint": "P", "view": "H"}
 # Auto crop: always shows the 4 corners on the page it found (drag one if needed, Enter = crop). 'Sure' only changes the message.
 AUTO_OK_SCORE = 0.6
 AUTO_OK_EDGE = 0.6
@@ -1012,14 +1012,13 @@ class Card(QWidget):
         S(self.btnRemove, "trash", "Remove from the list", "Del")
         S(self.btnPanel, "panel", "Show / hide the side panel", "Ctrl+B")
         S(self.btnHand, "hand", "Hand: drag the picture", "H")
-        S(self.btnPick, "dropper", "Eyedropper", "I")
         S(self.btnPaint, "brush", "Color brush", "P")
         S(self.btnLayerTop, "layer", "New layer from the selection", "Ctrl+J")
         S(self.btnText, "text", "Text box", "T")
         S(self.btnLayerDone, "prev", "Back to the page", "Esc", label="Back")
         S(self.btnApply, "check", "Apply", "Enter", label="Apply")
         S(self.btnCancel, "close", "Cancel", "Esc", label="Cancel")
-        for b_, word in ((self.btnHand, "Hand"), (self.btnPick, "Pick"), (self.btnPaint, "Paint"),
+        for b_, word in ((self.btnHand, "Hand"), (self.btnPaint, "Paint"),
                          (self.btnLayerTop, "Layer"), (self.btnText, "Text")):
             _label_btn(b_, word)
         for b in (self.btnLayerDone, self.btnApply, self.btnCancel):
@@ -1220,9 +1219,6 @@ class Card(QWidget):
         self.btnHand.setCheckable(True)
         self.btnHand.setChecked(True)
         self.btnHand.setToolTip("Drag the picture (H).  Space + drag works in every tool.")
-        self.btnPick = QPushButton("Eyedropper")
-        self.btnPick.setCheckable(True)
-        self.btnPick.setToolTip("Click a color in the picture to change only that color (I)")
         self.btnPaint = QPushButton("Color Brush")
         self.btnPaint.setCheckable(True)
         self.btnPaint.setToolTip("Paint with a color (P). Inside the selection only - or anywhere if nothing is selected.")
@@ -1269,7 +1265,7 @@ class Card(QWidget):
         self.lblZoom.setToolTip("Zoom: Ctrl + mouse wheel,  Ctrl +/-,  Ctrl+0 = fit,  Ctrl+1 = 100%")
         r2.addWidget(self.btnHand)
         r2.addWidget(self._sep())
-        for w in (self.menuSelect, self.menuMove, self.btnPick, self.btnPaint, self.menuErase, self.menuCrop):
+        for w in (self.menuSelect, self.menuMove, self.btnPaint, self.menuErase, self.menuCrop):
             r2.addWidget(w)
         self.btnLayerTop = QPushButton("\u29c9  Layer")
         self.btnLayerTop.setToolTip("Selected area becomes a layer (Ctrl+J).  Then click it in the Layers tab to work on it alone.")
@@ -1557,7 +1553,6 @@ class Card(QWidget):
 
         # --- wiring
         self.btnHand.clicked.connect(lambda: self.choose_tool("view"))
-        self.btnPick.clicked.connect(lambda: self.choose_tool("pick"))
         self.btnPaint.clicked.connect(lambda: self.choose_tool("paint"))
         self.opSlider.valueChanged.connect(self._sync_paint)
         self.softSlider.valueChanged.connect(self._sync_paint)
@@ -1620,7 +1615,7 @@ class Card(QWidget):
         self.colors.activated.connect(self._set_focus)
         self.colors.selectAdj.connect(self._select_adj)
         self.exportReady.connect(self._on_export_ready)
-        self._tool_widgets = [self.btnHand, self.btnPick, self.btnPaint, self.btnApply, self.btnCancel, self.btnSelAll,
+        self._tool_widgets = [self.btnHand, self.btnPaint, self.btnApply, self.btnCancel, self.btnSelAll,
                               self.btnDeselect, self.btnInvert, self.btnGrow, self.btnShrink, self.btnSave,
                               self.btnSaveAs, self.btnPdfAll, self.btnPrint, self.btnApplyAll, self.btnCopy, self.btnDrag,
                               self.btnShadow, self.btnFill, self.btnDelete, self.btnPickFill] \
@@ -1755,7 +1750,7 @@ class Card(QWidget):
             b.setCheckable(True)
             b.setProperty("tab", True)
             if n == "Color":
-                b.setToolTip("Remove a stamp or mark, Color range & fill, Picked colors")
+                b.setToolTip("Remove a stamp or mark, Color range & fill")
             elif n == "Aa":
                 b.setToolTip("Text box: write Bangla / English text on the page (font, size, color, bold ...)")
             elif n == "Layers":
@@ -1804,12 +1799,11 @@ class Card(QWidget):
         pg, lay = self._page()
         lay.addWidget(self._scope_label())
         g2, gl2 = self._group_box("Color range & fill")
-        hc = QLabel("Pick a color (Eyedropper I, or Color range W): it is selected.  Then Fill or Remove.   Ctrl+D = deselect.")
+        hc = QLabel("Pick a color with Color range (W): it is selected.  Then Fill or Remove.   Ctrl+D = deselect.")
         hc.setObjectName("hint")
         hc.setWordWrap(True)
         hc.setStyleSheet("font-size: 11px;")
-        hc.setToolTip("Eyedropper (I): click a color in the picture - it becomes a normal selection, its slider is below in 'Picked colors'.\n"
-                      "Color range (W): the same, with Fuzziness in the bar above the picture.\n"
+        hc.setToolTip("Color range (W): click a color in the picture - every place with that color is selected.\n"
                       "Ctrl+D removes the selection, Shift = add, Alt = subtract.  Fuzziness: bar above the picture.")
         gl2.addWidget(hc)
         fr = FlowLayout(hspacing=4, vspacing=4)
@@ -1868,13 +1862,8 @@ class Card(QWidget):
         gl2.addWidget(self.chkInk)
         self._paint_swatch()
         lay.addWidget(g2)
-        self.colors = ColorList()
+        self.colors = ColorList()                    # no longer shown (the Eyedropper tool is gone); the old colour sliders of a saved step still need it
         self.colors.scroll = pg
-        g3, gl3 = self._group_box("Picked colors", collapsed=True)
-        self.grpPicked = g3
-        gl3.addWidget(self.colors)
-        lay.addWidget(g3)
-        lay.addWidget(self._tab_apply_btn("color", "Apply picked colors to all pictures"))
         lay.addStretch(1)
         self.stackPages.addWidget(pg)
         self.btnFill.clicked.connect(self.fill_selection)
@@ -5664,103 +5653,15 @@ class Card(QWidget):
         x, y = min(max(x, 0), W - 1), min(max(y, 0), H - 1)
         patch = self.prev[max(0, y - 1):y + 2, max(0, x - 1):x + 2].reshape(-1, 3).mean(0)
         rgb = tuple(int(round(float(v))) for v in patch)
-        self.canvas.fx.ring("pick", x, y)
-        if getattr(self, "_fill_drop", False):               # the eyedropper of the fill color
+        if not getattr(self, "_fill_drop", False):           # the only eyedropper left is the one of the fill color ("From picture")
+            return
+        if True:
+            self.canvas.fx.ring("pick", x, y)
             self._fill_drop = False
             self._set_fill(rgb)
             self._go_move()
             self._notify("pick", "Fill color  #%02X%02X%02X" % rgb, "the Color Brush and Fill use it now")
             return
-        self.canvas.fx.info("pick", "Picked  #%02X%02X%02X" % rgb, "its slider is in the Color tab")
-        prev, lab0 = self.prev, self._lab
-
-        def work(progress):                          # the colour analysis of a big picture takes a moment: not in the window thread
-            lab = lab0 if lab0 is not None else core.rgb_to_lab(prev)
-            return core.classify_pick(lab, rgb), lab
-
-        def done(r):
-            (kind, items, L), lab = r
-            if self.prev is not prev:
-                return
-            if self._lab is None:
-                self._lab = lab
-            self._after_pick(kind, items, L)
-        self._job("Analysing colors", work, done)
-
-    def _after_pick(self, kind, items, L):
-        self.show_tab(self.TAB_COLOR)
-        if getattr(self, "grpPicked", None) is not None:
-            self.grpPicked.expand()
-        if kind == "color":
-            new = items[0]
-            for a in self.adjs:
-                if a["type"] == "color" and math.dist(a["target"], new["target"]) < 6.0:
-                    self.colors.flash(a["id"])
-                    self._set_focus(a["id"])
-                    return
-            self._checkpoint()
-            self.adjs.append(new)
-            self.colors.add_color(new)
-            self._set_focus(new["id"])
-            self._pick_select(new)
-        else:
-            existing = [a for a in self.adjs if a["type"] == "band"]
-            for i, b in enumerate(existing):
-                lo = -1e9 if b["lo"] is None else b["lo"]
-                hi = 1e9 if b["hi"] is None else b["hi"]
-                if lo <= L < hi:
-                    self.colors.highlight_band(i)
-                    self._set_focus(b["id"])
-                    return
-            new = items[core.band_index_for(items, L)]
-            for b in existing:                       # keep the shades from overlapping each other
-                if b["center"] < new["center"] and b["hi"] is not None:
-                    new["lo"] = b["hi"] if new["lo"] is None else max(new["lo"], b["hi"])
-                elif b["center"] > new["center"] and b["lo"] is not None:
-                    new["hi"] = b["lo"] if new["hi"] is None else min(new["hi"], b["lo"])
-            self._checkpoint()
-            self.adjs.append(new)
-            self.colors.add_band(new, hl=True)
-            self._set_focus(new["id"])
-            self._pick_select(new)
-        self._touch()
-
-    def _pick_select(self, adj):
-        """The Eyedropper works like a normal selection: the places of the picked color are SELECTED (more picks add to it),
-        so Ctrl+D removes it, 'Fill' / 'Remove' work on it and the Color tab preview shows where it is.
-        If the user already has a selection of his own, the pick only adds its slider inside it, as before."""
-        if not self._loaded:
-            return
-        mine = getattr(self, "_pick_sel_ref", None)
-        if self.sel is not None and self.sel is not mine:
-            return
-        prev, lab0, cache, a0 = self.prev, self._lab, self._cache, copy.deepcopy(adj)
-        self._pick_pending = True                        # until the selection is there: no blue outline flashing first
-
-        def work(progress):
-            lab = lab0 if lab0 is not None else core.rgb_to_lab(prev)
-            return core.get_mask(prev, a0, lab, cache), lab
-
-        def done(r):
-            self._pick_pending = False
-            mask, lab = r
-            if self.prev is not prev:
-                return
-            if self._lab is None:
-                self._lab = lab
-            if self.sel is not None and self.sel is not getattr(self, "_pick_sel_ref", None):
-                return                                   # the user made another selection meanwhile
-            new = core.sel_combine(self.sel, mask, "add")
-            if new is None:
-                return
-            self.sel = new
-            self._pick_sel_ref = new
-            self._sel_changed()
-            self._sel_feedback("add", None)
-
-        def fail(_m=None):
-            self._pick_pending = False
-        self._job("Selecting this color", work, done, fail)
 
     def _remove_adj(self, aid):
         self._checkpoint()
@@ -6201,7 +6102,6 @@ class Card(QWidget):
         if key in ERASE_KEYS:
             self.canvas.set_erase(SHAPES[key])
         self.btnHand.setChecked(key == "view")
-        self.btnPick.setChecked(key == "pick")
         self.btnPaint.setChecked(key == "paint")
         for fam, keys in (("select", SELECT_KEYS), ("move", MOVE_KEYS), ("erase", ERASE_KEYS), ("crop", CROP_KEYS)):
             b = self.menus[fam]

@@ -478,7 +478,6 @@ SHORTCUT_GROUPS = (
         ("Alt+X", "Crop to the selection shape"),
         ("R  /  Shift+R", "Turn 90 degrees right / left (picture or text box selected, else the page)"))),
     ("Other tools", (
-        (_k("pick"), "Eyedropper"),
         (_k("paint"), "Color brush"),
         (_k("view"), "Hand (Space + drag also pans)"),
         ("T", "New text box"))),
@@ -500,8 +499,7 @@ SHORTCUT_GROUPS = (
         ("Delete / Backspace", "Delete the selection (filled from the paper around it)"),
         ("Alt+Backspace", "Fill the selection with the fill color (Color tab)"),
         ("Alt+1 / Alt+2 / Alt+3", "Fill color: paper / white / black"),
-        ("Alt+I", "Fill color: click a spot in the picture"),
-        ("I, then click", "Eyedropper: the clicked color is SELECTED (Ctrl+D removes it, Fill / Delete work on it)"))),
+        ("Alt+I", "Fill color: click a spot in the picture"))),
     ("Transform / placing a picture or text box", (
         ("Enter", "Apply (also Crop, Straighten and the Auto crop corners)"),
         ("Esc", "Cancel"),

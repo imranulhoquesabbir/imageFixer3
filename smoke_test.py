@@ -155,16 +155,14 @@ def t_move():
     c.undo_step()
 step("move", t_move)
 
-# 10 eyedropper recolor + select restricts + erase inside selection
+# 10 the only eyedropper left is the fill-colour one: it sets the fill colour and never adds a colour slider
 def t_pick():
-    c.look = core.new_look(); c.deselect(); c._on_pick(150, 150)
-    assert c.adjs and c.adjs[0]["type"] == "color"
-    c._begin_change(); c.adjs[0]["to"] = [30, 200, 30]; c._on_adj_changed()
-    o = out(); assert o[150, 150][1] > 150 and tuple(o[150, 600]) == tuple(c.prev[150, 600]), (o[150,150], o[150,600])
-    assert c.is_edited()
-    c.undo_step(); assert not c.adjs[0].get("to")
-    c.undo_step(); assert not c.adjs
-step("eyedropper recolor + undo", t_pick)
+    c.look = core.new_look(); c.deselect()
+    c._on_pick(150, 150)                    # a stray click does nothing
+    assert not c.adjs and not c.is_edited()
+    c._fill_drop = True; c._on_pick(150, 150)
+    assert not c.adjs and not c._fill_drop
+step("fill-colour eyedropper", t_pick)
 
 # 11 erase inside selection only
 def t_erase():

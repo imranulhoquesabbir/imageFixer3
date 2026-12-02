@@ -1515,6 +1515,8 @@ class ImageCanvas(QWidget):
             p.drawEllipse(self._hover, r, r)
             p.setPen(QPen(QColor(255, 255, 255), 1.4))
             p.drawEllipse(self._hover, r, r)
+        if self.select_shape == "color" and self._hover is not None and self._float is None:
+            self._paint_loupe(p)                       # Color range: magnifier + hex of the colour under the mouse
 
     # ---------------------------------------------------- nodes of a finished brush stroke
     NODE_R = 7.0                                  # screen pixels: the grab radius of a node
@@ -2238,6 +2240,8 @@ class ImageCanvas(QWidget):
         elif self.mode == self.SELECT and pos is not None and self._img is not None and (
                 self._selmove is not None or self._can_move_selection(QApplication.keyboardModifiers(), self.to_img(pos))):
             self.setCursor(self._move_sel_cursor)                  # inside the selection: 'move the outline'
+        elif self.mode == self.SELECT and self.select_shape == "color":
+            self.setCursor(self._pick_cursor)                      # Color range: dropper, not a plain '+'
         elif self.mode in (self.ERASE, self.SELECT, self.PAINT):
             self.setCursor(C.CrossCursor)
         elif self.mode == self.MOVESEL:

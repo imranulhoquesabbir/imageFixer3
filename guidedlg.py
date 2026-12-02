@@ -134,13 +134,9 @@ CHAPTERS = [
     _chap("color", "Color tab", "Color ট্যাব",
           [("ul", ["<b>Remove a stamp or mark:</b> select the stamp (Color range is the quickest), then press <b>Remove selected stamp</b>. Option: keep the dark writing under the stamp.",
                    "<b>Color range and fill:</b> choose the Color range tool, click a colour; then <b>Fill selection</b> with a colour (From picture, Paper, White, Black or any colour). Live preview shows the result first.",
-                   "<b>Eyedropper (I):</b> click a colour in the picture (ink, stamp, text). Its slider appears under <b>Picked colors</b>.",
-                   "Slider below 100% fades that colour into the paper, above 100% makes it stronger. <b>Change to...</b> recolours it. <b>Select this color</b> selects every place with it.",
                    "<b>Color brush (P):</b> paints with the fill colour (inside the selection only, if there is one)."])],
           [("ul", ["<b>স্ট্যাম্প বা দাগ সরানো:</b> স্ট্যাম্প সিলেক্ট করুন (Color range সবচেয়ে সহজ), তারপর <b>Remove selected stamp</b> চাপুন। অপশন: স্ট্যাম্পের নিচের কালো লেখা রেখে দেওয়া।",
                    "<b>Color range ও ফিল:</b> Color range টুল বেছে একটা রঙে ক্লিক করুন; তারপর <b>Fill selection</b> দিয়ে যেকোনো রঙে ভরুন (From picture, Paper, White, Black বা অন্য রঙ)। Live preview আগে ফলাফল দেখায়।",
-                   "<b>Eyedropper (I):</b> ছবির একটা রঙে (কালি, স্ট্যাম্প, লেখা) ক্লিক করুন। তার স্লাইডার <b>Picked colors</b> এর নিচে আসে।",
-                   "স্লাইডার ১০০% এর নিচে গেলে সেই রঙ কাগজে মিশে যায়, ওপরে গেলে গাঢ় হয়। <b>Change to...</b> রঙ বদলায়। <b>Select this color</b> সেই রঙের সব জায়গা সিলেক্ট করে।",
                    "<b>Color brush (P):</b> ফিল রঙ দিয়ে আঁকে (সিলেকশন থাকলে শুধু তার ভেতরে)।"])]),
 
     _chap("shadow", "Shadow tab (shadows on paper)", "Shadow ট্যাব (কাগজের ছায়া)",

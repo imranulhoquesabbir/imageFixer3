@@ -1192,7 +1192,25 @@ def photo_mask(img):
 
 
 SHADOW_DEFAULTS = {"strength": 100, "white": 50, "ink": 50, "scale": 50, "mode": "color", "protect": 0,
-                   "even": 100, "depth": 60, "tint": 0, "clean": 0}
+                   "even": 100, "depth": 60, "tint": 0, "clean": 0, "light": 100}
+
+
+def light_ink_mask(lum_small):
+    """Where is LIGHT writing (pencil, pale grey / blue ink, thin faint lines)?  float32 (small size) 0..1.
+    'lum_small' = brightness after the paper light is evened out (blank paper ~ 255).  Writing is a thin feature that is
+    darker than the paper right next to it, however light it is; a leftover shadow is smooth, so it is not marked.
+    This is what keeps light writing from being whitened away together with the shadows."""
+    h, w = lum_small.shape
+    r = max(3, int(round(0.007 * max(h, w))))                  # wider than a pen stroke at the working size
+    k = 2 * r + 1
+    near = _centered_max(np.minimum(lum_small, 255.0), k)      # lightest value around = the paper beside the stroke
+    near = np.asarray(Image.fromarray(np.clip(near + 0.5, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.0)),
+                      dtype=np.float32)
+    c = near - np.minimum(lum_small, 255.0)                    # how much darker than its surroundings
+    m = _smooth((c - 7.0) / 14.0)                              # paper grain (a few levels) stays 0
+    mi = Image.fromarray((m * 255).astype(np.uint8))
+    mi = mi.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1.2))   # include the soft edge of the stroke
+    return np.asarray(mi, dtype=np.float32) / 255.0
 
 
 def remove_shadow(img, strength=1.0, progress=None, opts=None):
@@ -1227,6 +1245,9 @@ def remove_shadow(img, strength=1.0, progress=None, opts=None):
     wp = float(max(bp + 20.0, min(254.0, wp)))
     gam = (1.0 + 0.35 * s) * (1.0 + (o["ink"] - 50) / 100.0 * 0.9)
     out = np.empty_like(arr)
+    lk = float(max(0.0, min(100.0, o.get("light", 100)))) / 100.0
+    lm = light_ink_mask(lum_small) if lk > 0 else None         # light writing: never whitened away with the paper
+    lwp = max(wp, 246.0)                                       # its own, higher white point: only real paper goes white
     pm = photo_mask(img) if o.get("protect", 0) else None      # photos (faces ...): only the light is evened out
     if pm is not None and float(pm.max()) < 0.05:
         pm = None
@@ -1237,15 +1258,28 @@ def remove_shadow(img, strength=1.0, progress=None, opts=None):
         g = np.stack([np.asarray(Image.fromarray(np.ascontiguousarray(gain[..., c])).resize(
             (W, y1 - y0), Image.Resampling.BILINEAR, box=box), dtype=np.float32) for c in range(3)], -1)
         x = np.minimum(arr[y0:y1].astype(np.float32) * g, 255.0)
-        x = np.clip((x - bp) / max(1.0, wp - bp), 0.0, 1.0) ** gam
+        xl = x
+        x = np.clip((xl - bp) / max(1.0, wp - bp), 0.0, 1.0) ** gam
+        a_l = None
+        if lm is not None:
+            a_l = np.asarray(Image.fromarray(np.ascontiguousarray(lm)).resize(
+                (W, y1 - y0), Image.Resampling.BILINEAR, box=(0.0, y0 * gh / H, float(gw), y1 * gh / H)),
+                dtype=np.float32)[..., None] * lk
+            if float(a_l.max()) > 0.004:
+                xs_ = np.clip((xl - bp) / max(1.0, lwp - bp), 0.0, 1.0) ** gam
+                x = x * (1.0 - a_l) + xs_ * a_l
+            else:
+                a_l = None
         if o["mode"] in ("gray", "bw"):
             gray = (x[..., 0] * 0.299 + x[..., 1] * 0.587 + x[..., 2] * 0.114)
             if o["mode"] == "bw":
-                gray = np.clip((gray - 0.45) / 0.12 + 0.5, 0.0, 1.0)      # hard but anti-aliased threshold
+                t = 0.45 if a_l is None else 0.45 + 0.40 * a_l[..., 0]    # light writing: a higher threshold keeps it black
+                gray = np.clip((gray - t) / 0.12 + 0.5, 0.0, 1.0)         # hard but anti-aliased threshold
             x = np.repeat(gray[..., None], 3, 2)
         if o["clean"] > 0:                                     # almost-white paper (grain, faint stains) becomes clean white
             lo = 1.0 - 0.02 - 0.16 * (o["clean"] / 100.0)
-            x = x + (1.0 - x) * _smooth((x - lo) / max(1e-3, 1.0 - lo))
+            xc = x + (1.0 - x) * _smooth((x - lo) / max(1e-3, 1.0 - lo))
+            x = xc if a_l is None else x * a_l + xc * (1.0 - a_l)      # ... but not the light writing
         res = np.clip(x * 255.0 + 0.5, 0, 255)
         if pm is not None and float(pm[y0:y1].max()) > 0.01:
             gp = np.minimum(1.0 + 0.6 * (g - 1.0), 1.3)           # soft correction: no contrast / ink changes
