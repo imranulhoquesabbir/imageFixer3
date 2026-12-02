@@ -497,7 +497,11 @@ SHORTCUT_GROUPS = (
         ("Ctrl+Shift+J", "Cut the selection to a new layer (the place is filled from the paper around it)"),
         ("Shift + select", "Add to selection"),
         ("Alt + select", "Subtract from selection"),
-        ("Delete / Backspace", "Delete the selection (filled from the paper around it)"))),
+        ("Delete / Backspace", "Delete the selection (filled from the paper around it)"),
+        ("Alt+Backspace", "Fill the selection with the fill color (Color tab)"),
+        ("Alt+1 / Alt+2 / Alt+3", "Fill color: paper / white / black"),
+        ("Alt+I", "Fill color: click a spot in the picture"),
+        ("I, then click", "Eyedropper: the clicked color is SELECTED (Ctrl+D removes it, Fill / Delete work on it)"))),
     ("Transform / placing a picture or text box", (
         ("Enter", "Apply (also Crop, Straighten and the Auto crop corners)"),
         ("Esc", "Cancel"),
@@ -1141,6 +1145,11 @@ class MainWindow(QMainWindow):
         del_label = lambda: "Delete selection" if (self.carousel.current() is not None and self.carousel.current().sel is not None) else None
         sc("Delete", cur(lambda c: c.delete_selection()), del_label)
         sc("Backspace", cur(lambda c: c.delete_selection()), del_label)
+        sc("Alt+Backspace", cur(lambda c: c.fill_selection()), "Fill the selection with the fill color")
+        sc("Alt+1", cur(lambda c: c._paper_fill()), "Fill color: paper")
+        sc("Alt+2", cur(lambda c: c._set_fill((255, 255, 255))), "Fill color: white")
+        sc("Alt+3", cur(lambda c: c._set_fill((0, 0, 0))), "Fill color: black")
+        sc("Alt+I", cur(lambda c: c._eyedrop_fill()), "Fill color: click a spot in the picture")
         sc("Return", cur(lambda c: c.apply_pending()), lambda: "Apply" if self._pending_active() else None)
         sc("Enter", cur(lambda c: c.apply_pending()), lambda: "Apply" if self._pending_active() else None)
         sc("Escape", self._escape)

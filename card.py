@@ -270,8 +270,8 @@ class SliderRow(QWidget):
         self._default = value
         self._unit = unit
         v = QVBoxLayout(self)
-        v.setContentsMargins(0, 2, 0, 6)
-        v.setSpacing(3)
+        v.setContentsMargins(0, 0, 0, 2)
+        v.setSpacing(1)
         top = QHBoxLayout()
         top.setSpacing(8)
         self.title = QLabel(title)
@@ -1038,8 +1038,8 @@ class Card(QWidget):
         sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         host = QWidget()
         lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 4, 4, 4)
-        lay.setSpacing(10)
+        lay.setContentsMargins(0, 2, 4, 4)
+        lay.setSpacing(6)
         sc.setWidget(host)
         return sc, lay
 
@@ -1048,15 +1048,15 @@ class Card(QWidget):
         f = QFrame()
         f.setObjectName("group")
         outer = QVBoxLayout(f)
-        outer.setContentsMargins(10, 6, 10, 10)
-        outer.setSpacing(4)
+        outer.setContentsMargins(8, 3, 8, 7)
+        outer.setSpacing(2)
         _gi = next((v for k, v in GROUP_ICONS if title and title.startswith(k)), None)
         if _gi:
             f.setStyleSheet("QFrame#group { border-left: 3px solid %s; }" % _ico_color(_gi))
         body = QWidget()
         l = QVBoxLayout(body)
         l.setContentsMargins(0, 0, 0, 0)
-        l.setSpacing(8)
+        l.setSpacing(5)
         if title and collapsible:
             hdr = QPushButton(("\u25b8  " if collapsed else "\u25be  ") + title)
             hdr.setProperty("gh", True)
@@ -1799,71 +1799,71 @@ class Card(QWidget):
         lay.addStretch(1)
         self.stackPages.addWidget(pg)
 
-        # ---------------- Color tab: stamp removal, color range & fill, picked colors (their own tab)
+        # ---------------- Color tab: ONE compact group for the everyday work (pick a color -> fill / remove), picked colors below
         pg, lay = self._page()
         lay.addWidget(self._scope_label())
-        # ---- removing a stamp / mark: its own group, easy to find
-        gs, gls = self._group_box("Remove a stamp or mark")
-        hs = QLabel("Select the stamp (Select menu > Color range is the quickest), then press the button. "
-                    "The place is filled from what is around it.")
-        hs.setObjectName("info")
-        hs.setWordWrap(True)
-        gls.addWidget(hs)
-        self.chkInk = QCheckBox("Keep the dark writing under the stamp")
-        self.chkInk.setChecked(True)
-        self.chkInk.setToolTip("A coloured stamp on top of a black signature or text: the writing is kept (drawn from what is\n"
-                               "still visible) instead of leaving a white gap.  Switch it off to remove everything.")
-        self.chkInk.toggled.connect(lambda on: setattr(self, "keep_ink", bool(on)))
-        gls.addWidget(self.chkInk)
-        self.btnRemoveStamp = QPushButton("Remove selected stamp (Del)")
-        gls.addWidget(self.btnRemoveStamp)
-        lay.addWidget(gs)
-
-        # ---- color range + fill color: one thing
         g2, gl2 = self._group_box("Color range & fill")
-        hc = QLabel("Choose the Color range tool and click a color: it is selected. "
-                    "Fuzziness (how wide) is in the bar above the picture.")
-        hc.setObjectName("info")
+        hc = QLabel("Pick a color (Eyedropper I, or Color range W): it is selected.  Then Fill or Remove.   Ctrl+D = deselect.")
+        hc.setObjectName("hint")
         hc.setWordWrap(True)
+        hc.setStyleSheet("font-size: 11px;")
+        hc.setToolTip("Eyedropper (I): click a color in the picture - it becomes a normal selection, its slider is below in 'Picked colors'.\n"
+                      "Color range (W): the same, with Fuzziness in the bar above the picture.\n"
+                      "Ctrl+D removes the selection, Shift = add, Alt = subtract.  Fuzziness: bar above the picture.")
         gl2.addWidget(hc)
-        fr = FlowLayout(hspacing=6, vspacing=6)
+        fr = FlowLayout(hspacing=4, vspacing=4)
         self.swatch = QPushButton()
-        self.swatch.setFixedSize(40, 30)
+        self.swatch.setFixedSize(36, 26)
         self.swatch.setToolTip("The fill color. Click to choose another color.")
         self.edHex = QLineEdit()
-        self.edHex.setFixedWidth(84)
+        self.edHex.setFixedWidth(78)
         self.edHex.setMaxLength(7)
         self.edHex.setToolTip("Color as #RRGGBB")
         self.btnPickFill = QPushButton("From picture")
-        self.btnPickFill.setToolTip("Click a spot in the picture: its color becomes the fill color")
+        self.btnPickFill.setToolTip("Click a spot in the picture: its color becomes the fill color   (Alt+I)")
         self.btnPaper = QPushButton("Paper")
-        self.btnPaper.setToolTip("The color of the paper (picture border)")
+        self.btnPaper.setToolTip("The color of the paper (picture border)   (Alt+1)")
         self.btnWhite = QPushButton("White")
+        self.btnWhite.setToolTip("White   (Alt+2)")
         self.btnBlack = QPushButton("Black")
+        self.btnBlack.setToolTip("Black   (Alt+3)")
         for w in (self.swatch, self.edHex, self.btnPickFill, self.btnPaper, self.btnWhite, self.btnBlack):
             fr.addWidget(w)
         fw = QWidget()
         fw.setLayout(fr)
         gl2.addWidget(fw)
-        self.fillOpacity = SliderRow("Fill opacity", 1, 100, 100, ("faint", "", "solid"),
-                                     "How strongly the color covers: 100% = solid, less = see-through.", "%")
+        self.fillOpacity = SliderRow("Fill opacity", 1, 100, 100, None,
+                                     "How strongly the color covers: 100% = solid, less = see-through.\n"
+                                     "The slider only shows a live preview: the picture changes when you press Fill.", "%")
         gl2.addWidget(self.fillOpacity)
         self.chkFillPrev = QCheckBox("Live preview on the picture")
         self.chkFillPrev.setChecked(True)
         self.chkFillPrev.setToolTip("Shows the fill (color + opacity) over the selection while you change it. "
-                                    "Nothing is changed until you press 'Fill selection'.")
+                                    "Nothing is changed until you press 'Fill'.")
         gl2.addWidget(self.chkFillPrev)
         self._fill_armed = True
-        self.btnFill = QPushButton("Fill selection with this color")
-        self.btnDelete = QPushButton("Delete selection  (Del)")
-        self.btnDelete.setToolTip("Remove what is selected; the place is filled from its surroundings")
-        gl2.addWidget(self.btnFill)
-        gl2.addWidget(self.btnDelete)
+        brow = QHBoxLayout()
+        brow.setSpacing(6)
+        self.btnFill = QPushButton("Fill  (Alt+\u232b)")
+        self.btnFill.setProperty("accent", True)
+        self.btnFill.setToolTip("Fill the selection with this color and opacity   (Alt+Backspace)")
+        self.btnRemoveStamp = QPushButton("Remove  (Del)")
+        self.btnRemoveStamp.setToolTip("Remove what is selected (a stamp, a mark ...): the place is filled from what is around it   (Del)")
+        self.btnDelete = self.btnRemoveStamp                 # same button (older code still talks about btnDelete)
+        brow.addWidget(self.btnFill, 1)
+        brow.addWidget(self.btnRemoveStamp, 1)
+        gl2.addLayout(brow)
+        self.chkInk = QCheckBox("Keep the dark writing under a stamp")
+        self.chkInk.setChecked(True)
+        self.chkInk.setToolTip("A coloured stamp on top of a black signature or text: the writing is kept (drawn from what is\n"
+                               "still visible) instead of leaving a white gap.  Switch it off to remove everything.")
+        self.chkInk.toggled.connect(lambda on: setattr(self, "keep_ink", bool(on)))
+        gl2.addWidget(self.chkInk)
         self._paint_swatch()
         lay.addWidget(g2)
         self.colors = ColorList()
         self.colors.scroll = pg
-        g3, gl3 = self._group_box("Picked colors")
+        g3, gl3 = self._group_box("Picked colors", collapsed=True)
         self.grpPicked = g3
         gl3.addWidget(self.colors)
         lay.addWidget(g3)
@@ -1874,7 +1874,6 @@ class Card(QWidget):
         self.fillOpacity.changed.connect(lambda _v=0: self._fill_prev_changed())
         self.chkFillPrev.toggled.connect(lambda _on=False: self._fill_prev_changed())
         self.stackPages.currentChanged.connect(lambda _i=0: self._update_fill_preview())
-        self.btnDelete.clicked.connect(self.delete_selection)
         self.btnRemoveStamp.clicked.connect(self.delete_selection)
         self.swatch.clicked.connect(self._pick_fill)
         self.btnPickFill.clicked.connect(self._eyedrop_fill)
@@ -5664,6 +5663,7 @@ class Card(QWidget):
             self.adjs.append(new)
             self.colors.add_color(new)
             self._set_focus(new["id"])
+            self._pick_select(new)
         else:
             existing = [a for a in self.adjs if a["type"] == "band"]
             for i, b in enumerate(existing):
@@ -5683,7 +5683,42 @@ class Card(QWidget):
             self.adjs.append(new)
             self.colors.add_band(new, hl=True)
             self._set_focus(new["id"])
+            self._pick_select(new)
         self._touch()
+
+    def _pick_select(self, adj):
+        """The Eyedropper works like a normal selection: the places of the picked color are SELECTED (more picks add to it),
+        so Ctrl+D removes it, 'Fill' / 'Remove' work on it and the Color tab preview shows where it is.
+        If the user already has a selection of his own, the pick only adds its slider inside it, as before."""
+        if not self._loaded:
+            return
+        mine = getattr(self, "_pick_sel_ref", None)
+        if self.sel is not None and self.sel is not mine:
+            return
+        prev, lab0, cache, a0 = self.prev, self._lab, self._cache, copy.deepcopy(adj)
+
+        def work(progress):
+            lab = lab0 if lab0 is not None else core.rgb_to_lab(prev)
+            return core.get_mask(prev, a0, lab, cache), lab
+
+        def done(r):
+            mask, lab = r
+            if self.prev is not prev:
+                return
+            if self._lab is None:
+                self._lab = lab
+            if self.sel is not None and self.sel is not getattr(self, "_pick_sel_ref", None):
+                return                                   # the user made another selection meanwhile
+            new = core.sel_combine(self.sel, mask, "add")
+            if new is None:
+                return
+            self.sel = new
+            self._pick_sel_ref = new
+            self._sel_changed()
+            self._fill_armed = False                     # do not hide the picked color under the fill preview; moving the fill color / opacity turns it on
+            self._update_fill_preview()
+            self._sel_feedback("add", None)
+        self._job("Selecting this color", work, done)
 
     def _remove_adj(self, aid):
         self._checkpoint()
@@ -5790,12 +5825,22 @@ class Card(QWidget):
         self.canvas.fx.pulse("select")
 
     def deselect(self):
+        if self._loaded and self.sel is None and self.adjs:      # picked colors without a selection: Ctrl+D removes them too
+            self._clear_adjs()
+            self.canvas.fx.info("select", "Picked colors removed", "Ctrl+Z brings them back")
+            return
         if not self._loaded or self.sel is None:
             return
         if self._bake(self.deselect):
             return
         self._checkpoint("Deselect")
+        was_pick = self.sel is getattr(self, "_pick_sel_ref", None)
         self.sel = None
+        self._pick_sel_ref = None
+        if was_pick and self.adjs and not core.active_adjs(self.adjs):     # picked colors nobody moved a slider of: gone with the selection
+            self.adjs = []
+            self.colors.rebuild(self.adjs)
+            self._clear_focus()
         self._sel_changed()
         self.canvas.fx.info("select", "Selection removed", "everything can be changed again")
 
