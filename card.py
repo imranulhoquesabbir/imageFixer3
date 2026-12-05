@@ -142,10 +142,10 @@ HINTS = {
 COLOR_HINT = ("Eyedropper: click a color in the picture.\n"
               "Lower than 100%: it fades into the paper.  Higher: stronger.  'Change to' recolors it.")
 LOOK_TITLES = {"bright": "Brightness", "contrast": "Contrast", "sat": "Saturation", "hue": "Hue", "warm": "Warmth",
-               "vib": "Vibrance", "flat": "Even out the light", "flat_size": "Shadow size (manual)", "shlift": "Lift shadows",
+               "vib": "Vibrance", "flat": "Fix uneven light", "flat_size": "Shadow size (manual)", "shlift": "Lighten shaded parts",
                "white": "Whiten paper", "black": "Darken text",
                "sharp": "Text sharpness", "objs": "Line & shape sharpness", "detail": "Faint strokes",
-               "dark": "Text darkness", "clear": "Clean specks",
+               "dark": "Text darkness (whole picture)", "clear": "Clean specks",
                "ink": "Black text", "ink_keep": "Protect photos"}
 # 'Apply this tab to all pictures': the settings each tab owns (the whole tab is copied, not only the last slider)
 TAB_LOOK_KEYS = {"adjust": ("ink", "ink_keep", "bright", "contrast", "sat", "vib", "hue", "warm"),
@@ -257,7 +257,7 @@ class CornerPreview(QWidget):
 
 
 GROUP_ICONS = (("Color & light", "adjust"), ("Color range", "color"), ("Remove a stamp", "erase"), ("Picked colors", "dropper"),
-               ("One-click shadow", "shadow"), ("Manual shadow", "brush"), ("Text & line", "textfix"),
+               ("Auto shadow", "shadow"), ("Manual shadow", "brush"), ("Text & line", "textfix"),
                ("Newspaper", "picture"), ("Background of", "picture"), ("Border", "border"), ("Drop shadow", "shadow"), ("Card corners", "crop"),
                ("Layers", "layers"), ("Pictures on this page", "layers"))
 
@@ -1897,7 +1897,7 @@ class Card(QWidget):
         pg, lay = self._page()
         lay.addWidget(self._scope_label())
         shparts = {}
-        gn, gln = self._group_box("Newspaper / book photo  \u2192  white page", collapsible=False)
+        gn, gln = self._group_box("Newspaper / Book page", collapsible=False)
         hn = QLabel("For a photo of a newspaper or a book page: the text and the shapes stay as they are, the page turns white. "
                     "One click - then slide the strength down or up. The slider works before and after the click.")
         hn.setObjectName("info")
@@ -1907,7 +1907,7 @@ class Card(QWidget):
         self.btnNews.setProperty("accent", True)
         self.btnNews.setMinimumHeight(40)
         gln.addWidget(self.btnNews)
-        gln.addWidget(self._look_row("news", "White page", 0, 100, ("off", "", "very white"),
+        gln.addWidget(self._look_row("news", "Page whiteness", 0, 100, ("off", "", "very white"),
                                      "How strongly the page is made white.  Down = more of the page and its grey tones stay,\n"
                                      "up = cleaner white.  Works with or without the one-click button.", ""))
         gln.addWidget(self._look_row("news_keep", "Protect light writing", 0, 100, ("less", "", "more"),
@@ -1915,7 +1915,7 @@ class Card(QWidget):
                                      "Down = a cleaner page, but pale details can fade.", ""))
         shparts["white"] = gn
         self.btnNews.clicked.connect(self._news_click)
-        g, gl = self._group_box("One-click shadow removal", collapsible=False)
+        g, gl = self._group_box("Auto shadow remove", collapsible=False)
         self.btnShadow = QPushButton("Remove shadow  (one click)")
         self.btnShadow.setProperty("accent", True)
         self.btnShadow.setMinimumHeight(40)
@@ -1958,21 +1958,21 @@ class Card(QWidget):
         gl.addWidget(self._label("Result"))
         gl.addLayout(mrow)
         shparts["one"] = g
-        g2, gl2 = self._group_box("Manual shadow removal", collapsible=False)
+        g2, gl2 = self._group_box("Manual shadow fix", collapsible=False)
         info = QLabel("Works at once - no click needed.  Select a part of the picture first (Select menu) to fix only "
                       "that part, for example a shadow in one corner.  After the one-click button it fine-tunes the result.")
         info.setObjectName("info")
         info.setWordWrap(True)
         gl2.addWidget(info)
-        gl2.addWidget(self._look_row("flat", "Even out the light", 0, 100, ("off", "", "full"),
+        gl2.addWidget(self._look_row("flat", "Fix uneven light", 0, 100, ("off", "", "full"),
                                      "Measures how light the paper is everywhere and brightens the dark parts to match.\n"
                                      "Best for uneven light: one side darker, a window shadow, a curved page.", ""))
         gl2.addWidget(self._look_row("flat_size", "Shadow size", 0, 100, ("small", "", "wide"),
                                      "Small = follows small shadows (a finger, a fold).  Wide = only large soft shadows.\n"
-                                     "Used by 'Even out the light'.", ""))
-        gl2.addWidget(self._look_row("shlift", "Lift shadows", 0, 100, ("off", "", "strong"),
+                                     "Used by 'Fix uneven light'.", ""))
+        gl2.addWidget(self._look_row("shlift", "Lighten shaded parts", 0, 100, ("off", "", "strong"),
                                      "Dull, shaded paper gets lighter.  Real black writing stays dark.\n"
-                                     "Use it for what is left after 'Even out the light'.", ""))
+                                     "Use it for what is left after 'Fix uneven light'.", ""))
         gl2.addWidget(self._look_row("white", "Whiten paper", 0, 100, ("off", "", "whiter"),
                                      "Light grey paper becomes white.  Raise it until the paper is clean white.", ""))
         gl2.addWidget(self._look_row("black", "Darken text", 0, 100, ("off", "", "darker"),
@@ -1984,16 +1984,17 @@ class Card(QWidget):
         shparts["manual"] = g2
         # the three ways side by side: pick one, only that one is shown (faster than scrolling past all of them)
         shorder = []
-        seg = QHBoxLayout()
+        seg = QVBoxLayout()
         seg.setSpacing(4)
         self.shSeg = QButtonGroup(self)
         self.shSeg.setExclusive(True)
-        for k, (key, text, tip) in enumerate((("one", "One click", "Remove shadow with one click"),
-                                              ("manual", "Manual", "Manual shadow removal (sliders, works at once)"),
-                                              ("white", "White page", "Newspaper / book photo: make the page white"))):
+        for k, (key, text, tip) in enumerate((("one", "Auto shadow remove", "Phone photo or scan with shadows or grey paper: one click"),
+                                              ("manual", "Manual shadow fix", "Fix one dark side / corner, or fine-tune after Auto (sliders work at once)"),
+                                              ("white", "Newspaper / Book page", "Newspaper, book or old yellow page: the text stays, the page turns white"))):
             b = QPushButton(text)
             b.setCheckable(True)
             b.setToolTip(tip)
+            b.setMinimumHeight(32)
             self.shSeg.addButton(b, k)
             seg.addWidget(b, 1)
             shorder.append(shparts[key])
@@ -2022,8 +2023,9 @@ class Card(QWidget):
                                     "Makes thicker lines, boxes, drawings and objects crisp."))
         gl.addWidget(self._look_row("detail", "Faint strokes", 0, 100, ("off", "", "max"),
                                     "Makes faint writing and thin pencil lines clearer."))
-        gl.addWidget(self._look_row("dark", "Text darkness", 0, 100, ("off", "", "max"),
-                                    "Makes writing darker; the paper stays as it is."))
+        gl.addWidget(self._look_row("dark", "Text darkness (whole picture)", 0, 100, ("off", "", "max"),
+                                    "Makes writing darker; the paper stays as it is.\n"
+                                    "It works on the whole picture, so a photo / face gets a little darker too. For text only, use 'Black text' in the Adjust tab."))
         gl.addWidget(self._look_row("clear", "Clean specks", 0, 100, ("off", "", "max"),
                                     "Removes tiny dots and grain (use little: very high can soften thin text)."))
         self.btnClarityReset = QPushButton("Reset text clarity")
@@ -6619,7 +6621,7 @@ class Card(QWidget):
                 return
             self._set_look("news", s)
             self.lookRows["news"].set_value(s)
-            self.message.emit("Page whitened (%d). Move 'White page' to take it down or up." % s)
+            self.message.emit("Page whitened (%d). Move 'Page whiteness' to take it down or up." % s)
         self._job("Making the page white", work, done)
 
     def _reset_manual_shadow(self):
