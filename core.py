@@ -594,21 +594,29 @@ def _photo_guard(rgb, long):
 
 
 def black_text(rgb, amount, keep=100):
-    """'Pure black text': every printed letter / digit / line (any colour, also faded grey or bluish) becomes real black.
-    Only INK is touched: the paper stays, photos and faces are protected (keep = 0..100, how strongly).
-    amount 0..100: low = only the clearly dark text, high = also the faint, pale text.  Anti-aliased edges stay smooth."""
+    """'Pure black text': printed letters / digits / lines (also faded grey or bluish ones) become real black.
+    Only INK is touched.  What counts as ink is judged by BRIGHTNESS (luma), never by colour distance: a pale yellow
+    stamp or a tinted background is far from white in RGB but still light, so it stays.  Only thin strokes that are
+    darker than what is right around them are changed (a wide shaded area is not text).  Photos / faces are protected
+    (keep = 0..100).  amount 0..100: low = only the clearly dark text, high = also pale, faint text."""
     if amount <= 0:
         return rgb
     H, W = rgb.shape[:2]
     long = max(H, W)
     x = rgb.astype(np.float32)
     a = float(np.clip(amount, 0, 100)) / 100.0
-    bg = np.stack([_local_paper(x[..., c], long) for c in range(3)], axis=-1)        # the paper right around every pixel
-    d = np.maximum(bg - x, 0.0)
-    dist = np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2 + d[..., 2] ** 2)                 # how far it is from its own paper
-    lo = 70.0 - 52.0 * a                                                             # more slider = fainter ink is caught
-    wd = 45.0 - 20.0 * a
-    t = np.clip(_smooth((dist - lo) / wd) * (1.0 + 3.0 * a), 0.0, 1.0)               # high slider: faint ink goes fully black
+    Y = x[..., 0] * 0.299 + x[..., 1] * 0.587 + x[..., 2] * 0.114
+    bgY = _local_paper(Y, long)                                    # brightness of the paper right around every pixel
+    d = np.maximum(bgY - Y, 0.0)                                   # how much darker than its paper
+    lo = 100.0 - 60.0 * a                                          # more slider = paler ink is caught
+    wd = 40.0 - 15.0 * a
+    t = _smooth((d - lo) / wd)                                     # 0 = paper / pale tint, 1 = ink; edges stay smooth
+    # thin stroke test: text is darker than the neighbourhood at stroke size, a stamp tint / shadow / skin is not
+    r_t = max(1.6, 0.004 * long)
+    im = Image.fromarray(np.clip(Y + 0.5, 0, 255).astype(np.uint8))
+    hp = np.asarray(im.filter(ImageFilter.GaussianBlur(r_t)), dtype=np.float32) - Y
+    thin = np.maximum(_smooth((hp - 6.0) / 22.0), _smooth((d - 150.0) / 40.0))      # very dark pixels always count
+    t = t * thin
     if keep > 0:
         try:
             g = _photo_guard(rgb, long)
