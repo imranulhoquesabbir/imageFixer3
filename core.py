@@ -489,6 +489,8 @@ def clarity(rgb, look):
     dark, clear = look["dark"], look["clear"]
     if not clarity_active(look):
         return rgb
+    if not (sharp > 0 or objs > 0 or detail > 0 or dark > 0 or clear > 0):
+        return black_text(rgb, look["ink"], look.get("ink_keep", 100))        # only 'Pure black text' is on
     H, W = rgb.shape[:2]
     long = max(H, W)
     x = rgb.astype(np.float32)
@@ -542,6 +544,79 @@ def clarity(rgb, look):
         gain = 1.0 + 4.0 * a * (1.0 - _smooth((diff - 90.0) / 110.0))           # faint writing gets the most, black stays black
         Yf = Yf * (1.0 - t) + np.clip(bg - diff * gain, 0.0, 255.0) * t
     out = x + (Yf - Y)[..., None]
+    res = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+    if look.get("ink", 0) > 0:                      # last step: all text pure black (photos protected)
+        res = black_text(res, look["ink"], look.get("ink_keep", 100))
+    return res
+
+
+def _photo_guard(rgb, long):
+    """0..1 map (full size): 1 = a PHOTO / FACE / big shaded area, where text is never touched.
+    Printed text is made of thin strokes; a face or a photo is a big, coherent mid-tone area.  Thin strokes are
+    removed by a morphological opening, what stays and is big is the photo.  Works on a small copy (fast)."""
+    import cv2
+    H, W = rgb.shape[:2]
+    sc = min(1.0, 700.0 / float(long))
+    sm = cv2.resize(rgb, (max(8, int(W * sc)), max(8, int(H * sc))), interpolation=cv2.INTER_AREA) if sc < 1.0 else rgb
+    h, w = sm.shape[:2]
+    ls = max(h, w)
+    Y = sm[..., 0] * 0.299 + sm[..., 1] * 0.587 + sm[..., 2] * 0.114
+    Y = Y.astype(np.float32)
+    # paper brightness around: a very wide block maximum (the page / card stays bright, a face is darker than its page)
+    b = max(8, int(0.12 * ls))
+    ph, pw = (-h) % b, (-w) % b
+    pad = np.pad(Y, ((0, ph), (0, pw)), mode="edge")
+    mx = pad.reshape(pad.shape[0] // b, b, pad.shape[1] // b, b).max(axis=(1, 3)).astype(np.float32)
+    mx = max_filter(mx, 3)
+    P = np.asarray(Image.fromarray(mx, "F").resize((pad.shape[1], pad.shape[0]), Image.Resampling.BILINEAR),
+                   dtype=np.float32)[:h, :w]
+    mid = ((Y < P - 45.0) & (Y > 30.0)).astype(np.uint8)          # not paper, not black ink: tones of a photo (and faded text)
+    ro = max(2, int(0.006 * ls))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ro + 1, 2 * ro + 1))
+    core_ = cv2.morphologyEx(mid, cv2.MORPH_OPEN, k)                # thin strokes (text) disappear, faces / photos stay
+    n, lab, st, _ = cv2.connectedComponentsWithStats(core_, connectivity=8)
+    big = np.zeros((h, w), np.uint8)
+    amin = (0.03 * ls) ** 2
+    for i in range(1, n):
+        if st[i, cv2.CC_STAT_AREA] >= amin:
+            big[lab == i] = 1
+    if not big.any():
+        return None
+    k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (6 * ro + 1, 6 * ro + 1))
+    big = cv2.morphologyEx(big, cv2.MORPH_CLOSE, k3)               # eyes, mouth, glasses inside a face
+    cnts, _h = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)   # fill the holes
+    cv2.drawContours(big, cnts, -1, 1, -1)
+    big = cv2.dilate(big, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (4 * ro + 1, 4 * ro + 1)))
+    g = cv2.GaussianBlur(big.astype(np.float32), (0, 0), max(1.0, ro))
+    if sc < 1.0:
+        g = cv2.resize(g, (W, H), interpolation=cv2.INTER_LINEAR)
+    return np.clip(g, 0.0, 1.0)
+
+
+def black_text(rgb, amount, keep=100):
+    """'Pure black text': every printed letter / digit / line (any colour, also faded grey or bluish) becomes real black.
+    Only INK is touched: the paper stays, photos and faces are protected (keep = 0..100, how strongly).
+    amount 0..100: low = only the clearly dark text, high = also the faint, pale text.  Anti-aliased edges stay smooth."""
+    if amount <= 0:
+        return rgb
+    H, W = rgb.shape[:2]
+    long = max(H, W)
+    x = rgb.astype(np.float32)
+    a = float(np.clip(amount, 0, 100)) / 100.0
+    bg = np.stack([_local_paper(x[..., c], long) for c in range(3)], axis=-1)        # the paper right around every pixel
+    d = np.maximum(bg - x, 0.0)
+    dist = np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2 + d[..., 2] ** 2)                 # how far it is from its own paper
+    lo = 70.0 - 52.0 * a                                                             # more slider = fainter ink is caught
+    wd = 45.0 - 20.0 * a
+    t = np.clip(_smooth((dist - lo) / wd) * (1.0 + 3.0 * a), 0.0, 1.0)               # high slider: faint ink goes fully black
+    if keep > 0:
+        try:
+            g = _photo_guard(rgb, long)
+        except Exception:
+            g = None
+        if g is not None:
+            t = t * (1.0 - g * (float(keep) / 100.0))
+    out = x * (1.0 - t)[..., None]
     return np.clip(out + 0.5, 0, 255).astype(np.uint8)
 
 
@@ -578,6 +653,8 @@ def active_adjs(adjs):
 # Every value is "0 = unchanged" except sat (100 = unchanged).  They act ONLY inside the selection (if there is one).
 DEFAULT_LOOK = {"sat": 100, "bright": 0, "contrast": 0, "hue": 0, "warm": 0, "vib": 0,
                 "sharp": 0, "objs": 0, "detail": 0, "dark": 0, "clear": 0,
+                # pure black text (ink = how much, ink_keep = how strongly photos / faces are protected)
+                "ink": 0, "ink_keep": 100,
                 # manual shadow removal (works without the one-click button)
                 "flat": 0, "flat_size": 50, "shlift": 0, "white": 0, "black": 0,
                 # newsprint / book photo: text and shapes stay, the page becomes white (one click + this slider)
@@ -601,7 +678,7 @@ def shadow_active(l):
 
 
 def clarity_active(l):
-    return l["sharp"] > 0 or l["objs"] > 0 or l["detail"] > 0 or l["dark"] > 0 or l["clear"] > 0
+    return l["sharp"] > 0 or l["objs"] > 0 or l["detail"] > 0 or l["dark"] > 0 or l["clear"] > 0 or l.get("ink", 0) > 0
 
 
 def look_edited(l):

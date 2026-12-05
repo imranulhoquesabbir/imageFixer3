@@ -145,9 +145,10 @@ LOOK_TITLES = {"bright": "Brightness", "contrast": "Contrast", "sat": "Saturatio
                "vib": "Vibrance", "flat": "Even out the light", "flat_size": "Shadow size (manual)", "shlift": "Lift shadows",
                "white": "Whiten paper", "black": "Darken text",
                "sharp": "Text sharpness", "objs": "Line & shape sharpness", "detail": "Faint strokes",
-               "dark": "Text darkness", "clear": "Clean specks"}
+               "dark": "Text darkness", "clear": "Clean specks",
+               "ink": "Black text", "ink_keep": "Protect photos"}
 # 'Apply this tab to all pictures': the settings each tab owns (the whole tab is copied, not only the last slider)
-TAB_LOOK_KEYS = {"adjust": ("bright", "contrast", "sat", "vib", "hue", "warm"),
+TAB_LOOK_KEYS = {"adjust": ("ink", "ink_keep", "bright", "contrast", "sat", "vib", "hue", "warm"),
                  "text": ("sharp", "objs", "detail", "dark", "clear"),
                  "shadow": ("flat", "flat_size", "shlift", "white", "black", "news", "news_keep")}
 TAB_TITLES = {"adjust": "Adjust", "color": "Color", "shadow": "Shadow", "text": "Text"}
@@ -1773,6 +1774,22 @@ class Card(QWidget):
         # ---------------- Adjust
         pg, lay = self._page()
         lay.addWidget(self._scope_label())
+        g, gl = self._group_box("Black text")
+        self.btnBlackText = QPushButton("\u2713  Make all text black")
+        self.btnBlackText.setProperty("accent", True)
+        self.btnBlackText.setMinimumHeight(36)
+        self.btnBlackText.setToolTip("One click: every printed letter and number (Bangla or English, any faded colour) becomes pure black.\n"
+                                     "Paper, photos and faces are not changed.  Then use the slider to take it down or up.")
+        self.btnBlackText.clicked.connect(self._black_text_click)
+        gl.addWidget(self.btnBlackText)
+        gl.addWidget(self._look_row("ink", "Black text amount", 0, 100, ("off", "", "also faint text"),
+                                    "How much text becomes pure black.\n"
+                                    "Low = only the clearly dark text.  High = also pale, faded and coloured text.\n"
+                                    "Works on any picture (NID, scan, document ...). Only thin printed strokes change."))
+        gl.addWidget(self._look_row("ink_keep", "Protect photos / faces", 0, 100, ("off", "", "full"),
+                                    "Keeps a face or photo on the page exactly as it is.\n"
+                                    "Turn it down to 0 only if some text inside a picture does not turn black."))
+        lay.addWidget(g)
         g, gl = self._group_box("Color & light")
         gl.addWidget(self._look_row("bright", "Brightness", -100, 100, ("darker", "", "brighter"),
                                     "Lighter or darker. White paper stays white-ish when you go up.", ""))
@@ -2618,6 +2635,15 @@ class Card(QWidget):
             self.fill_rgb = (c.red(), c.green(), c.blue())
             self._paint_swatch()
 
+    def _black_text_click(self):
+        """One click: text turns black (a good middle value); the slider then takes it down or up."""
+        if not self._loaded:
+            return
+        v = 60 if self.look.get("ink", 0) < 60 else self.look["ink"]
+        self._set_look("ink", v)
+        self.lookRows["ink"].set_value(v)
+        self.message.emit("Text is black now. Move 'Black text amount' to take it down or up.")
+
     def _reset_clarity(self):
         self._begin_change()
         for k in ("sharp", "objs", "detail", "dark", "clear"):
@@ -2631,6 +2657,7 @@ class Card(QWidget):
         for r in list(self.lookRows.values()) + list(self.shadowRows.values()):
             r.setEnabled(on)
         self.btnClarityReset.setEnabled(on)
+        self.btnBlackText.setEnabled(on)
 
     def _update_buttons(self):
         self.btnUndo.setEnabled(bool(self.undo))
