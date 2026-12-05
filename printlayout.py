@@ -7,6 +7,8 @@ No Qt in this file: only Pillow and maths, so it can be tested alone (and it nev
   * Transform    : free layout (move / resize / rotate / copy pictures on a sheet) as plain data + the maths for it
 Ported from PC Print (PrintMerged), so the printout is the same.
 """
+import unicodedata
+import re
 import copy
 import functools
 import math
@@ -284,18 +286,21 @@ def fit_geometry(page, aw, ah, mode, pct, rotate):
 # ------------------------------------------------------------------------------------------------ page range ("1-5, 8, 10-12")
 def parse_range(text, total):
     """'1-5, 8, 10-12' -> (set of page numbers inside 1..total, list of words that are not understood, True if some number
-    was outside 1..total).  Separators: comma, semicolon, space.  Dash can also be written as en / em dash or colon."""
+    was outside 1..total).  Separators: comma, semicolon, space, Bengali danda, slash.  The dash can also be written as en / em
+    dash, tilde, colon or the word "to".  Bengali / Arabic digits are accepted."""
     out, bad, over = set(), [], False
     t = (text or "").strip()
-    for ch in "\u2013\u2014:":
-        t = t.replace(ch, "-")
-    t = "-".join(part.strip() for part in t.split("-")) if "-" in t else t
-    for tok in [x for x in t.replace(";", ",").replace(" ", ",").split(",") if x]:
-        a, _, b = tok.partition("-")
-        if not a.isdigit() or (_ and not b.isdigit()):
+    t = "".join(str(unicodedata.digit(c)) if c.isdigit() and unicodedata.digit(c, None) is not None else c for c in t)
+    t = re.sub(r"\s+(?:to|theke|\u09a5\u09c7\u0995\u09c7)\s+", "-", t, flags=re.I)
+    t = re.sub(r"[,;\u060c\uff0c\u3001\u0964|/\\.]+", ",", t)
+    t = re.sub(r"\s*[-\u2013\u2014\u2212~:]+\s*", "-", t)
+    for tok in [x for x in re.split(r"[,\s]+", t) if x]:
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", tok)
+        if not m:
             bad.append(tok)
             continue
-        lo, hi = int(a), int(b) if b else int(a)
+        lo = int(m.group(1))
+        hi = int(m.group(2)) if m.group(2) else lo
         if lo > hi:
             lo, hi = hi, lo
         if lo < 1 or hi > total:
