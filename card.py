@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QSplitter, QApplication, QButtonGroup, QCheckBox,
 import core
 import idscan
 import spill
+import textenhance
 from idpreview import CornerSample
 import textbox
 import valuedit
@@ -160,7 +161,7 @@ ACTIONS = {
     "Copying": ("copy", "Copied"), "Moving": ("move", "Moved"), "Erasing": ("erase", "Erased"),
     "Deleting": ("delete", "Deleted"), "Filling": ("fill", "Filled"), "Painting": ("paint", "Painted"),
     "Cropping": ("crop", "Cropped"), "Cropping to the shape": ("crop", "Cropped"),
-    "Rotating": ("rotate", "Rotated"), "Transforming": ("resize", "Transformed"), "Upscaling": ("resize", "Upscaled"), "Resizing": ("resize", "Resized"),
+    "Rotating": ("rotate", "Rotated"), "Transforming": ("resize", "Transformed"), "Upscaling": ("resize", "Upscaled"), "Enhancing text": ("resize", "Text enhanced"), "Resizing": ("resize", "Resized"),
     "Removing shadows": ("shadow", "Shadows removed"),
 }
 TOOL_TITLE = {"view": "Hand", "pick": "Eyedropper", "paint": "Color Brush", "move": "Move", "copy": "Copy",
@@ -2032,6 +2033,40 @@ class Card(QWidget):
         self.btnClarityReset.clicked.connect(self._reset_clarity)
         gl.addWidget(self.btnClarityReset)
         lay.addWidget(g)
+
+        # ---- Smart text upscale: clearer, darker, smoother writing (no AI, nothing is invented)
+        g, gl = self._group_box("Smart text upscale")
+        info = QLabel("Makes blurry, faint or jagged writing clearer and smoother, so it does not break up when printed. "
+                      "It never invents letters.\nNo selection: the whole page (or the layer you are editing) is made bigger.  "
+                      "With a selection: only that part is improved, the size stays the same.")
+        info.setObjectName("info")
+        info.setWordWrap(True)
+        gl.addWidget(info)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Bigger by"))
+        self.cmbTextScale = QComboBox()
+        for lbl, val in (("same size", 1.0), ("x 1.5", 1.5), ("x 2", 2.0), ("x 3", 3.0), ("x 4", 4.0)):
+            self.cmbTextScale.addItem(lbl, val)
+        self.cmbTextScale.setCurrentIndex(max(0, self.cmbTextScale.findData(float(_pref_get("textup_scale", 2.0, float)))))
+        self.cmbTextScale.setToolTip("How much bigger the picture gets.  'same size' = only cleaner, no resize.\n"
+                                     "A selection always keeps its size.")
+        row.addWidget(self.cmbTextScale)
+        row.addWidget(QLabel("Strength"))
+        self.cmbTextLevel = QComboBox()
+        for lv in (1, 2, 3):
+            self.cmbTextLevel.addItem(textenhance.LEVEL_NAMES[lv], lv)
+        self.cmbTextLevel.setCurrentIndex(max(0, self.cmbTextLevel.findData(int(_pref_get("textup_level", 2, int)))))
+        self.cmbTextLevel.setToolTip("Light: soft touch.  Normal: good for most pictures.  Strong: very faint or very blurry writing.")
+        row.addWidget(self.cmbTextLevel)
+        gl.addLayout(row)
+        self.cmbTextScale.currentIndexChanged.connect(lambda _i=0: _pref_set("textup_scale", float(self.cmbTextScale.currentData())))
+        self.cmbTextLevel.currentIndexChanged.connect(lambda _i=0: _pref_set("textup_level", int(self.cmbTextLevel.currentData())))
+        self.btnTextUp = QPushButton("Improve text")
+        self.btnTextUp.setToolTip("Clearer, smoother text.  Select a part first to change only that part; "
+                                  "click a layer in the Layers tab to work on that layer alone.   Ctrl+Z undoes it.")
+        self.btnTextUp.clicked.connect(self.enhance_text)
+        gl.addWidget(self.btnTextUp)
+        lay.addWidget(g)
         lay.addWidget(self._tab_apply_btn("text", "Apply Text to all pictures"))
         lay.addStretch(1)
         self.stackPages.addWidget(pg)
@@ -2889,6 +2924,49 @@ class Card(QWidget):
         self._fx_hint = {"title": "Upscaled", "detail": lambda: "%d \u00d7 %d px  (\u00d7%g)" % (self.base.size[0], self.base.size[1], f)}
         self._edit_base("Upscaling", lambda progress: core.upscale_image(base, f), keep_sel=False, refit=True, alpha_make=am,
                         palpha_make=pm)
+
+    def enhance_text(self):
+        """Text tab > Improve text.  No selection: the whole page / the layer being edited gets clearer (and bigger by the
+        chosen factor).  With a selection: only inside it, same size.  One click = one undo step."""
+        if not self._loaded:
+            return
+        if self._fq is not None:
+            self._fq_off()
+        if self._tool in CROP_KEYS or self._tool == "transform" or self._place_id is not None:
+            self._place_id = None
+            self._hide_layer = None
+            self._go_move()
+        f = float(self.cmbTextScale.currentData() or 1.0)
+        level = int(self.cmbTextLevel.currentData() or 2)
+        base, alpha, sel = self.base, self.alpha, self.sel
+        part = sel is not None
+        if part:
+            f = 1.0                                          # a part cannot change the size of the page
+        elif f > 1.0 and textenhance.enhance_size(base.size, f) is None:
+            self._warn("Already as big as it can get. The limit is %d px on the long side." % textenhance.MAX_SIDE)
+            return
+        bb = self._sel_bbox() if part else None
+        grow = f > 1.0
+        mask = self._mask_img(sel, base.size) if part else None
+        has_alpha = base.mode == "RGBA"
+
+        def make(progress):
+            rgb = base.convert("RGB")
+            progress(0.1, "")
+            out = textenhance.enhance(rgb, f, level, mask=mask)
+            if has_alpha:
+                a = base.getchannel("A")
+                out = out.convert("RGBA")
+                out.putalpha(a.resize(out.size, Image.Resampling.BICUBIC) if out.size != a.size else a)
+            return out
+
+        am = (lambda progress: alpha.resize(textenhance.enhance_size(alpha.size, f), Image.Resampling.BICUBIC)) \
+            if (grow and self.ctx is not None and alpha is not None) else None
+        pm = (lambda progress, pa: pa.resize(textenhance.enhance_size(pa.size, f), Image.Resampling.BICUBIC)) if grow else None
+        self._fx_hint = {"title": "Text improved", "rect": bb,
+                         "detail": (lambda: "%d \u00d7 %d px  (\u00d7%g)" % (self.base.size[0], self.base.size[1], f)) if grow
+                         else ("only the selected part" if part else "same size")}
+        self._edit_base("Enhancing text", make, keep_sel=True, refit=grow, alpha_make=am, palpha_make=pm)
 
     # ------------------------------------------------ auto crop
     @staticmethod

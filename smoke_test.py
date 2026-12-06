@@ -602,6 +602,26 @@ def t_upscale():
         cardmod.Card.UPSCALE_STEP = old
 step("upscale button: bigger, undoable", t_upscale)
 
+def t_text_enhance():
+    cc = cardmod.Card(p); cc.message.connect(lambda t: None); cc.ensure_loaded()
+    w0, h0 = cc.base.size
+    cc.cmbTextScale.setCurrentIndex(cc.cmbTextScale.findData(2.0)); cc.cmbTextLevel.setCurrentIndex(cc.cmbTextLevel.findData(2))
+    cc.enhance_text()
+    assert cc.base.size == (w0 * 2, h0 * 2), cc.base.size
+    cc.undo_step()
+    assert cc.base.size == (w0, h0), "Undo must give the old size back"
+    H, W = cc.prev.shape[:2]
+    m = np.zeros((H, W), np.float32); m[10:40, 20:60] = 1
+    cc._set_selection(m, "new")
+    before = np.asarray(cc.base).copy()
+    cc.enhance_text()
+    assert cc.base.size == (w0, h0), "a selection keeps the size"
+    now = np.asarray(cc.base)
+    assert (now != before).any(), "the selected part must change"
+    cc.undo_step()
+    assert (np.asarray(cc.base) == before).all()
+step("smart text upscale: whole page, selection, undo", t_text_enhance)
+
 def t_preview_full():
     cc = cardmod.Card(p); cc.message.connect(lambda t: None); cc.ensure_loaded()
     cc.preview_full()
