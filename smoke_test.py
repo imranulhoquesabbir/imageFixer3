@@ -611,7 +611,9 @@ def t_text_enhance():
     cc.undo_step()
     assert cc.base.size == (w0, h0), "Undo must give the old size back"
     H, W = cc.prev.shape[:2]
-    m = np.zeros((H, W), np.float32); m[10:40, 20:60] = 1
+    m = np.zeros((H, W), np.float32)
+    sx, sy = W / float(w0), H / float(h0)                    # the box around the word "Hello" (blank paper has nothing to improve)
+    m[int(280 * sy):int(330 * sy), int(380 * sx):int(480 * sx)] = 1
     cc._set_selection(m, "new")
     before = np.asarray(cc.base).copy()
     cc.enhance_text()
