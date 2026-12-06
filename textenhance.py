@@ -72,7 +72,8 @@ def _local_levels(f, lum, win, strength, noise, ink_thr=40.0):
     k = max(3, int(win) | 1)
     rect = cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
     lo = cv2.GaussianBlur(cv2.erode(lum, rect), (0, 0), max(1.0, k * 0.35))
-    local = cv2.dilate(lum, rect) - lo
+    lmax = cv2.dilate(lum, rect)
+    local = lmax - lo
     # paper level: biggest values over a wide window, smoothed -> follows the light, ignores single letters
     d = max(1, k // 4)
     kb = max(3, (k * 3 // d) | 1)
@@ -93,7 +94,7 @@ def _local_levels(f, lum, win, strength, noise, ink_thr=40.0):
     wi = np.minimum(spread(wi), 1.0)
     span = np.maximum(hi - lo, 8.0)
     t = np.clip((lum - lo) / span, 0.0, 1.0)
-    return t, lo, hi, w, wi
+    return t, lo, hi, w, wi, lmax
 
 
 TILE = 1100                 # source pixels per tile side (big pictures are done in pieces: little memory, no freeze)
@@ -118,7 +119,7 @@ def _enhance_tile(tile, work_f, out_size, level, stroke, win, noise):
     f = big.astype(np.float32)
     lum = _luma(f)
 
-    t, lo, hi, w, wi = _local_levels(f, lum, win, s_lv, noise, s_thr)
+    t, lo, hi, w, wi, lmax = _local_levels(f, lum, win, s_lv, noise, s_thr)
     bp = s_bp * wi                                               # black point of real ink only
     t = np.clip((t - bp) / (0.96 - bp), 0.0, 1.0)
     # S-curve on the normalised value: steeper edge, still anti-aliased
@@ -138,6 +139,20 @@ def _enhance_tile(tile, work_f, out_size, level, stroke, win, noise):
         keep = _smooth((np.abs(_luma(d)) - noise * 0.8) / (noise * 2.0 + 4.0))[..., None]
         out = np.clip(out + d * (0.9 * s_sharp) * keep, 0.0, 255.0)
 
+    # PAPER IS NEVER TOUCHED: a pixel that is (nearly) as light as the paper around it keeps its own value, and
+    # nothing gets lighter than the local paper.  This is what stops white "brush" blobs / grey patches around writing.
+    # paper level = the MEDIAN of the neighbourhood (paper is most of the area; JPEG ringing spikes and letters do not count)
+    d = max(1, (win | 1) // 4)
+    mk = max(3, (win * 2 // d) | 1)
+    sm8 = np.clip(_lowres(lum, d), 0, 255).astype(np.uint8)
+    pl = _up(cv2.medianBlur(sm8, mk).astype(np.float32), lum.shape)
+    dv = np.maximum(pl - lum, 0.0)
+    keep = (1.0 - _smooth((dv - (2.0 * noise + 3.0)) / (4.0 * noise + 8.0)))[..., None]
+    out = f * keep + out * (1.0 - keep)
+    ol = _luma(out)
+    cap = np.maximum(pl, lum)
+    out = out * np.minimum(1.0, cap / np.maximum(ol, 1.0))[..., None]
+
     ow, oh = out_size
     if (out.shape[1], out.shape[0]) != (ow, oh):
         out = cv2.resize(out, (ow, oh), interpolation=cv2.INTER_AREA if ow < out.shape[1] else cv2.INTER_LANCZOS4)
@@ -153,6 +168,7 @@ def _enhance_array(src, factor, level, progress=None):
     stroke, win = _tile_params(w0, h0, work_f)
     noise = _noise_level(_luma(src.astype(np.float32)))
     pad = int(np.ceil(win * 7 / work_f)) + 4           # overlap, in source pixels: the windows never see a tile edge
+    G = max(1, (win | 1) // 4) * 4                     # tile starts sit on the grid of the small copies -> identical to one piece
 
     if w0 * h0 * work_f * work_f <= WORK_LIMIT:
         return _enhance_tile(src, work_f, (nw, nh), level, stroke, win, noise)
@@ -164,10 +180,10 @@ def _enhance_array(src, factor, level, progress=None):
     R = lambda v: int(round(v * factor))
     for y0 in ys:
         y1 = min(h0, y0 + TILE)
-        yp0, yp1 = max(0, y0 - pad), min(h0, y1 + pad)
+        yp0, yp1 = max(0, (y0 - pad) // G * G), min(h0, y1 + pad)
         for x0 in xs:
             x1 = min(w0, x0 + TILE)
-            xp0, xp1 = max(0, x0 - pad), min(w0, x1 + pad)
+            xp0, xp1 = max(0, (x0 - pad) // G * G), min(w0, x1 + pad)
             tile = src[yp0:yp1, xp0:xp1]
             osz = (R(xp1) - R(xp0), R(yp1) - R(yp0))
             res = _enhance_tile(tile, work_f, osz, level, stroke, win, noise)

@@ -605,7 +605,7 @@ step("upscale button: bigger, undoable", t_upscale)
 def t_text_enhance():
     cc = cardmod.Card(p); cc.message.connect(lambda t: None); cc.ensure_loaded()
     w0, h0 = cc.base.size
-    cc.cmbTextScale.setCurrentIndex(cc.cmbTextScale.findData(2.0)); cc.cmbTextLevel.setCurrentIndex(cc.cmbTextLevel.findData(2))
+    cc.textScaleGroup.button(2).setChecked(True); cc.textLevelGroup.button(1).setChecked(True)      # x2, Normal
     cc.enhance_text()
     assert cc.base.size == (w0 * 2, h0 * 2), cc.base.size
     cc.undo_step()
@@ -615,6 +615,7 @@ def t_text_enhance():
     sx, sy = W / float(w0), H / float(h0)                    # the box around the word "Hello" (blank paper has nothing to improve)
     m[int(280 * sy):int(330 * sy), int(380 * sx):int(480 * sx)] = 1
     cc._set_selection(m, "new")
+    assert not cc.textScaleGroup.button(2).isEnabled(), "with a selection 'Bigger by' is greyed out"
     before = np.asarray(cc.base).copy()
     cc.enhance_text()
     assert cc.base.size == (w0, h0), "a selection keeps the size"

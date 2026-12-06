@@ -257,7 +257,8 @@ class CornerPreview(QWidget):
         p.end()
 
 
-GROUP_ICONS = (("Color & light", "adjust"), ("Color range", "color"), ("Remove a stamp", "erase"), ("Picked colors", "dropper"),
+_TEXT_SCALES = (1.0, 1.5, 2.0, 3.0, 4.0)          # Text tab > Text upscale > Bigger by
+GROUP_ICONS = (("Text upscale", "textfix"), ("Color & light", "adjust"), ("Color range", "color"), ("Remove a stamp", "erase"), ("Picked colors", "dropper"),
                ("Auto shadow", "shadow"), ("Manual shadow", "brush"), ("Text & line", "textfix"),
                ("Newspaper", "picture"), ("Background of", "picture"), ("Border", "border"), ("Drop shadow", "shadow"), ("Card corners", "crop"),
                ("Layers", "layers"), ("Pictures on this page", "layers"))
@@ -958,6 +959,22 @@ class Card(QWidget):
         self._load_prefs()
 
     # ------------------------------------------------------------------ ui helpers
+    def _segmented(self, items, current, on_pick):
+        """A row of checkable buttons where exactly one is on (like Original | Black | Blue).  -> (QButtonGroup, layout)"""
+        grp = QButtonGroup(self)
+        grp.setExclusive(True)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        for i, (text, tip) in enumerate(items):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            grp.addButton(b, i)
+            row.addWidget(b, 1)
+        grp.button(max(0, min(len(items) - 1, int(current)))).setChecked(True)
+        grp.idClicked.connect(on_pick)
+        return grp, row
+
     @staticmethod
     def _label(text, obj="muted"):
         lab = QLabel(text)
@@ -2017,6 +2034,37 @@ class Card(QWidget):
         # ---------------- Text clarity
         pg, lay = self._page()
         lay.addWidget(self._scope_label())
+        g, gl = self._group_box("Text upscale (clearer, bigger)")
+        self.btnTextUp = QPushButton("\u2713  Improve text")
+        self.btnTextUp.setProperty("accent", True)
+        self.btnTextUp.setMinimumHeight(36)
+        self.btnTextUp.setToolTip("One click: blurry, faint or jagged writing becomes clearer and smoother, so it does not break up when printed.\n"
+                                  "Nothing is invented and the paper is not changed.\n"
+                                  "Nothing selected: the whole page (or the layer you are editing).  Selection: only that part, same size.\n"
+                                  "Ctrl+Z undoes it.")
+        self.btnTextUp.clicked.connect(self.enhance_text)
+        gl.addWidget(self.btnTextUp)
+        gl.addWidget(self._label("Bigger by", "sub"))
+        sc = float(_pref_get("textup_scale", 2.0, float))
+        self.textScaleGroup, row = self._segmented(
+            (("Same", "Same size: only cleaner, the picture does not get bigger"), ("\u00d71.5", "1.5 times bigger"),
+             ("\u00d72", "2 times bigger"), ("\u00d73", "3 times bigger"), ("\u00d74", "4 times bigger")),
+            _TEXT_SCALES.index(sc) if sc in _TEXT_SCALES else 2,
+            lambda i: _pref_set("textup_scale", float(_TEXT_SCALES[i])))
+        gl.addLayout(row)
+        gl.addWidget(self._label("Strength", "sub"))
+        self.textLevelGroup, row = self._segmented(
+            (("Light", "A soft touch"), ("Normal", "Good for most pictures"), ("Strong", "Very faint or very blurry writing")),
+            min(2, max(0, int(_pref_get("textup_level", 2, int)) - 1)),
+            lambda i: _pref_set("textup_level", int(i) + 1))
+        gl.addLayout(row)
+        self.lblTextUpNote = QLabel("")
+        self.lblTextUpNote.setObjectName("hint")
+        self.lblTextUpNote.setWordWrap(True)
+        gl.addWidget(self.lblTextUpNote)
+        self._text_up_scope()
+        lay.addWidget(g)
+
         g, gl = self._group_box("Text & line clarity")
         gl.addWidget(self._look_row("sharp", "Text sharpness", 0, 100, ("off", "", "max"),
                                     "Makes small text and thin lines crisp. Shapes are never moved or bent."))
@@ -2034,39 +2082,6 @@ class Card(QWidget):
         gl.addWidget(self.btnClarityReset)
         lay.addWidget(g)
 
-        # ---- Smart text upscale: clearer, darker, smoother writing (no AI, nothing is invented)
-        g, gl = self._group_box("Smart text upscale")
-        info = QLabel("Makes blurry, faint or jagged writing clearer and smoother, so it does not break up when printed. "
-                      "It never invents letters.\nNo selection: the whole page (or the layer you are editing) is made bigger.  "
-                      "With a selection: only that part is improved, the size stays the same.")
-        info.setObjectName("info")
-        info.setWordWrap(True)
-        gl.addWidget(info)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Bigger by"))
-        self.cmbTextScale = QComboBox()
-        for lbl, val in (("same size", 1.0), ("x 1.5", 1.5), ("x 2", 2.0), ("x 3", 3.0), ("x 4", 4.0)):
-            self.cmbTextScale.addItem(lbl, val)
-        self.cmbTextScale.setCurrentIndex(max(0, self.cmbTextScale.findData(float(_pref_get("textup_scale", 2.0, float)))))
-        self.cmbTextScale.setToolTip("How much bigger the picture gets.  'same size' = only cleaner, no resize.\n"
-                                     "A selection always keeps its size.")
-        row.addWidget(self.cmbTextScale)
-        row.addWidget(QLabel("Strength"))
-        self.cmbTextLevel = QComboBox()
-        for lv in (1, 2, 3):
-            self.cmbTextLevel.addItem(textenhance.LEVEL_NAMES[lv], lv)
-        self.cmbTextLevel.setCurrentIndex(max(0, self.cmbTextLevel.findData(int(_pref_get("textup_level", 2, int)))))
-        self.cmbTextLevel.setToolTip("Light: soft touch.  Normal: good for most pictures.  Strong: very faint or very blurry writing.")
-        row.addWidget(self.cmbTextLevel)
-        gl.addLayout(row)
-        self.cmbTextScale.currentIndexChanged.connect(lambda _i=0: _pref_set("textup_scale", float(self.cmbTextScale.currentData())))
-        self.cmbTextLevel.currentIndexChanged.connect(lambda _i=0: _pref_set("textup_level", int(self.cmbTextLevel.currentData())))
-        self.btnTextUp = QPushButton("Improve text")
-        self.btnTextUp.setToolTip("Clearer, smoother text.  Select a part first to change only that part; "
-                                  "click a layer in the Layers tab to work on that layer alone.   Ctrl+Z undoes it.")
-        self.btnTextUp.clicked.connect(self.enhance_text)
-        gl.addWidget(self.btnTextUp)
-        lay.addWidget(g)
         lay.addWidget(self._tab_apply_btn("text", "Apply Text to all pictures"))
         lay.addStretch(1)
         self.stackPages.addWidget(pg)
@@ -2731,6 +2746,18 @@ class Card(QWidget):
         for b in self._bake_btns:
             b.setVisible(self.sel is not None)
         self.lblSel.setText(short)
+        self._text_up_scope()
+
+    def _text_up_scope(self):
+        """Text upscale: with a selection only that part is improved and the size cannot change, so 'Bigger by' is greyed out."""
+        g = getattr(self, "textScaleGroup", None)
+        if g is None:
+            return
+        part = self.sel is not None
+        for b in g.buttons():
+            b.setEnabled(not part)
+        self.lblTextUpNote.setText("Only the selected part is improved. Its size stays the same." if part else
+                                   "The whole picture (or the layer you are editing) is made clearer and bigger.")
 
     # ------------------------------------------------------------ slow work
     def _job(self, label, work, done, fail=None):
@@ -2936,8 +2963,8 @@ class Card(QWidget):
             self._place_id = None
             self._hide_layer = None
             self._go_move()
-        f = float(self.cmbTextScale.currentData() or 1.0)
-        level = int(self.cmbTextLevel.currentData() or 2)
+        f = float(_TEXT_SCALES[max(0, self.textScaleGroup.checkedId())])
+        level = max(0, self.textLevelGroup.checkedId()) + 1
         base, alpha, sel = self.base, self.alpha, self.sel
         part = sel is not None
         if part:
