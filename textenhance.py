@@ -13,6 +13,10 @@ Colour stays: red numbers stay red, blue ink stays blue.
 Same-size mode (factor 1, or a selection): the work is done 2x bigger inside and then shrunk back, so the edges
 come out smooth instead of stair-stepped.
 """
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import cv2
 import numpy as np
 from PIL import Image
@@ -31,13 +35,22 @@ LEVELS = {
 LEVEL_NAMES = {1: "Light", 2: "Normal", 3: "Strong"}
 
 
+_LUMA_M = np.array([[0.299, 0.587, 0.114]], np.float32)
+
+
 def _luma(f):
+    if f.dtype == np.float32 and f.ndim == 3 and f.flags.c_contiguous:
+        return cv2.transform(f, _LUMA_M)                 # one fast pass instead of 5 numpy passes
     return f[..., 0] * 0.299 + f[..., 1] * 0.587 + f[..., 2] * 0.114
 
 
 def _smooth(x):
-    x = np.clip(x, 0.0, 1.0)
-    return x * x * (3.0 - 2.0 * x)
+    y = np.clip(x, 0.0, 1.0)
+    z = y * -2.0
+    z += 3.0
+    z *= y
+    z *= y
+    return z                                             # y*y*(3-2y), without the big temporary arrays
 
 
 def _denoise(rgb, k):
@@ -71,7 +84,7 @@ def _local_levels(f, lum, win, strength, noise, ink_thr=40.0):
     H, W = lum.shape
     k = max(3, int(win) | 1)
     rect = cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
-    lo = cv2.GaussianBlur(cv2.erode(lum, rect), (0, 0), max(1.0, k * 0.35))
+    lo = _blur_far(cv2.erode(lum, rect), max(1.0, k * 0.35))
     lmax = cv2.dilate(lum, rect)
     local = lmax - lo
     # paper level: biggest values over a wide window, smoothed -> follows the light, ignores single letters
@@ -109,35 +122,62 @@ def _tile_params(w0, h0, work_f):
     return stroke, win
 
 
+def _blur_far(a, sigma):
+    """Gaussian blur of a big sigma: done on a smaller copy (a wide blur has no fine detail to lose), then enlarged."""
+    ds = int(np.clip(int(sigma / 2.5), 1, 4))
+    if ds == 1:
+        return cv2.GaussianBlur(a, (0, 0), sigma)
+    h, w = a.shape[:2]
+    small = cv2.resize(a, (max(1, w // ds), max(1, h // ds)), interpolation=cv2.INTER_AREA)
+    small = cv2.GaussianBlur(small, (0, 0), sigma / ds)
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
 def _enhance_tile(tile, work_f, out_size, level, stroke, win, noise):
     """One piece (uint8 RGB array) -> uint8 RGB array of out_size = (w, h)."""
     s_lv, s_curve, s_sharp, s_dn, s_bp, s_dk, s_thr = LEVELS.get(int(level), LEVELS[2])
     th, tw = tile.shape[:2]
     ww, wh = max(1, int(round(tw * work_f))), max(1, int(round(th * work_f)))
     den = _denoise(tile, s_dn)
+
+    # a piece with nothing in it (blank paper, margin): the weight is 0 everywhere, so the picture does not change
+    l0 = _luma(np.ascontiguousarray(den, dtype=np.float32))
+    if float(l0.max() - l0.min()) <= noise * 4.0:
+        if (tw, th) == tuple(out_size):
+            return den
+        return cv2.resize(den, tuple(out_size), interpolation=cv2.INTER_AREA if out_size[0] < tw else cv2.INTER_LANCZOS4)
+
     big = cv2.resize(den, (ww, wh), interpolation=cv2.INTER_LANCZOS4) if (ww, wh) != (tw, th) else den
     f = big.astype(np.float32)
     lum = _luma(f)
 
     t, lo, hi, w, wi, lmax = _local_levels(f, lum, win, s_lv, noise, s_thr)
     bp = s_bp * wi                                               # black point of real ink only
-    t = np.clip((t - bp) / (0.96 - bp), 0.0, 1.0)
+    t -= bp
+    t /= (0.96 - bp)
+    np.clip(t, 0.0, 1.0, out=t)
     # S-curve on the normalised value: steeper edge, still anti-aliased
     t2 = t + (_smooth(t) - t) * s_curve
-    t2 = t2 + (_smooth(t2) - t2) * s_curve * 0.5
+    t2 += (_smooth(t2) - t2) * (s_curve * 0.5)
     ink = lo * (1.0 - s_dk * w * wi)                                # faint writing may get darker than it ever was
-    new_lum = ink + t2 * (hi - ink)
-    new_lum = lum + (new_lum - lum) * w                # blend by the contrast weight
+    new_lum = t2
+    new_lum *= (hi - ink)
+    new_lum += ink
+    new_lum -= lum
+    new_lum *= w
+    new_lum += lum                                      # blend by the contrast weight
 
     # the same gain on every channel keeps the colour (red numbers stay red, blue ink stays blue)
-    gain = np.where(lum > 1.0, new_lum / np.maximum(lum, 1.0), 1.0)
-    out = np.clip(f * gain[..., None], 0.0, 255.0)
+    gain = np.where(lum > 1.0, new_lum / np.maximum(lum, 1.0), np.float32(1.0)).astype(np.float32)
+    out = f * gain[..., None]
+    np.clip(out, 0.0, 255.0, out=out)
 
     if s_sharp > 0:                                    # gentle sharpen, never of tiny grain
-        bl = cv2.GaussianBlur(out, (0, 0), max(0.8, stroke * 0.9))
-        d = out - bl
-        keep = _smooth((np.abs(_luma(d)) - noise * 0.8) / (noise * 2.0 + 4.0))[..., None]
-        out = np.clip(out + d * (0.9 * s_sharp) * keep, 0.0, 255.0)
+        d = out - _blur_far(out, max(0.8, stroke * 0.9))
+        keep = _smooth((np.abs(_luma(d)) - noise * 0.8) / (noise * 2.0 + 4.0))
+        d *= (keep * (0.9 * s_sharp))[..., None]
+        out += d
+        np.clip(out, 0.0, 255.0, out=out)
 
     # PAPER IS NEVER TOUCHED: a pixel that is (nearly) as light as the paper around it keeps its own value, and
     # nothing gets lighter than the local paper.  This is what stops white "brush" blobs / grey patches around writing.
@@ -151,12 +191,13 @@ def _enhance_tile(tile, work_f, out_size, level, stroke, win, noise):
     out = f * keep + out * (1.0 - keep)
     ol = _luma(out)
     cap = np.maximum(pl, lum)
-    out = out * np.minimum(1.0, cap / np.maximum(ol, 1.0))[..., None]
+    out *= np.minimum(1.0, cap / np.maximum(ol, 1.0))[..., None]
 
     ow, oh = out_size
     if (out.shape[1], out.shape[0]) != (ow, oh):
         out = cv2.resize(out, (ow, oh), interpolation=cv2.INTER_AREA if ow < out.shape[1] else cv2.INTER_LANCZOS4)
-    return np.clip(out + 0.5, 0, 255).astype(np.uint8)
+    out += 0.5
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 def _enhance_array(src, factor, level, progress=None):
@@ -176,21 +217,40 @@ def _enhance_array(src, factor, level, progress=None):
     out = np.zeros((nh, nw, 3), np.uint8)
     xs = list(range(0, w0, TILE))
     ys = list(range(0, h0, TILE))
-    total, n = len(xs) * len(ys), 0
+    total = len(xs) * len(ys)
     R = lambda v: int(round(v * factor))
-    for y0 in ys:
-        y1 = min(h0, y0 + TILE)
+    lock = threading.Lock()
+    done_n = [0]
+
+    def one(y0, x0):
+        y1, x1 = min(h0, y0 + TILE), min(w0, x0 + TILE)
         yp0, yp1 = max(0, (y0 - pad) // G * G), min(h0, y1 + pad)
-        for x0 in xs:
-            x1 = min(w0, x0 + TILE)
-            xp0, xp1 = max(0, (x0 - pad) // G * G), min(w0, x1 + pad)
-            tile = src[yp0:yp1, xp0:xp1]
-            osz = (R(xp1) - R(xp0), R(yp1) - R(yp0))
-            res = _enhance_tile(tile, work_f, osz, level, stroke, win, noise)
-            out[R(y0):R(y1), R(x0):R(x1)] = res[R(y0) - R(yp0):R(y1) - R(yp0), R(x0) - R(xp0):R(x1) - R(xp0)]
-            n += 1
+        xp0, xp1 = max(0, (x0 - pad) // G * G), min(w0, x1 + pad)
+        tile = src[yp0:yp1, xp0:xp1]
+        osz = (R(xp1) - R(xp0), R(yp1) - R(yp0))
+        res = _enhance_tile(tile, work_f, osz, level, stroke, win, noise)
+        out[R(y0):R(y1), R(x0):R(x1)] = res[R(y0) - R(yp0):R(y1) - R(yp0), R(x0) - R(xp0):R(x1) - R(xp0)]
+        with lock:
+            done_n[0] += 1
             if progress:
-                progress(0.1 + 0.8 * n / total, "")
+                progress(0.1 + 0.8 * done_n[0] / total, "")
+
+    # tiles do not depend on each other, so several run at once (numpy / OpenCV release the GIL).  2 - 3 at a time:
+    # every tile needs a few hundred MB, so more would only fill the memory.
+    cpu = os.cpu_count() or 1
+    workers = 1 if cpu < 2 else (2 if cpu < 6 else 3)
+    jobs = [(y0, x0) for y0 in ys for x0 in xs]
+    if workers == 1 or len(jobs) == 1:
+        for y0, x0 in jobs:
+            one(y0, x0)
+    else:
+        cv2.setNumThreads(max(1, cpu // workers))        # do not let every tile start a full set of OpenCV threads
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                for fut in [ex.submit(one, y0, x0) for y0, x0 in jobs]:
+                    fut.result()
+        finally:
+            cv2.setNumThreads(cpu)
     return out
 
 
