@@ -21,8 +21,10 @@ import valuedit
 import jobs
 import scanfix
 
-SIZES = (("Auto (the scanner decides the paper size)", "max"), ("A4", "a4"), ("A5", "a5"), ("A3", "a3"), ("B5", "b5"),
-         ("Letter", "letter"), ("Legal", "legal"))
+AUTO_TEXT = "Auto (the biggest area, the scanner measures the paper)"
+# used until the scanner has told which sizes it really supports (or when its driver does not tell)
+SIZES = ((AUTO_TEXT, "max"), ("A4", "a4"), ("A5", "a5"), ("A3", "a3"), ("B5", "b5"), ("B4 (ISO)", "b4"), ("B4 (JIS)", "b4jis"),
+         ("Letter", "letter"), ("Legal", "legal"), ("Ledger / Tabloid (11 x 17)", "ledger"), ("Executive", "executive"))
 MODES = (("Color", "color"), ("Gray", "gray"), ("Black and white", "bw"))
 SHORTCUT = "Ctrl+Shift+N"
 # about how long the scanner itself needs (seconds) when we have not scanned with these settings before
@@ -146,6 +148,8 @@ class ScanDialog(QDialog):
         self._front_side = None           # ... and everything about it (scan file, corners) for the Corner crop
         self._bcolor = idscan.BORDER_COLOR
         self._busy = False
+        self._szproc = None               # asks the scanner which paper sizes it supports
+        self._sz_n = 0
         self._n = 0
         self._found = []
         self._errors = []
@@ -394,6 +398,65 @@ class ScanDialog(QDialog):
         root.addWidget(self.lblKey)
         self._load_settings()
         self._mode_changed()
+        self.cmbDev.currentIndexChanged.connect(lambda *_: QTimer.singleShot(200, self._query_sizes))
+        self.chkFeed.toggled.connect(lambda *_: QTimer.singleShot(200, self._query_sizes))
+
+    # ------------------------------------------------------------ paper sizes the scanner supports
+    def _kill_size_proc(self):
+        p, self._szproc = self._szproc, None
+        if p is not None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+            p.deleteLater()
+
+    def _query_sizes(self):
+        """Asks the chosen scanner which paper sizes it supports; the 'Paper size' list then shows exactly those."""
+        self._kill_size_proc()
+        dev = self.cmbDev.currentData()
+        if not dev or self._busy:
+            return
+        cmd = helper_command(int(dev.get("bits", 64)))
+        if cmd is None:
+            return
+        self._sz_n += 1
+        out = os.path.join(self.work, "sizes%d.jsonl" % self._sz_n)
+        args = cmd[1] + ["sizes", "--kind", dev["kind"], "--source", dev["id"], "--out", out,
+                         "--feeder", "1" if self.chkFeed.isChecked() else "0"]
+        p = QProcess(self)
+        p.finished.connect(lambda code, status, p=p, out=out: self._sizes_done(p, out))
+        self._szproc = p
+        QTimer.singleShot(25000, lambda p=p: self._sizes_timeout(p))      # a driver that hangs must not block anything
+        p.start(cmd[0], args)
+
+    def _sizes_timeout(self, p):
+        if p is self._szproc:
+            self._kill_size_proc()
+
+    def _sizes_done(self, p, out):
+        if p is not self._szproc:
+            return
+        self._szproc = None
+        p.deleteLater()
+        ev = next((e for e in read_events(out) if e.get("event") == "sizes"), None)
+        sizes = [(s["name"], s["key"]) for s in (ev or {}).get("sizes", []) if s.get("key")]
+        cmb = self.cmbSize
+        cur = cmb.currentData() or self.st.value("scan/size", "max", type=str)
+        cmb.blockSignals(True)
+        cmb.clear()
+        cmb.addItem(AUTO_TEXT, "max")
+        for t, v in (sizes or SIZES[1:]):
+            cmb.addItem(t, v)
+        cmb.setCurrentIndex(max(0, cmb.findData(cur)))
+        cmb.blockSignals(False)
+        if sizes:
+            mw, mh = float((ev or {}).get("maxw") or 0), float((ev or {}).get("maxh") or 0)
+            big = ("  Biggest paper: %.1f x %.1f inch." % (mw, mh)) if mw and mh else ""
+            cmb.setToolTip("Sizes this scanner says it supports (%d)." % len(sizes) + big)
+        else:
+            cmb.setToolTip("The scanner did not tell its paper sizes: the usual list is shown. Auto always uses the biggest area."
+                           + ("  (%s)" % ev["raw"] if ev and ev.get("raw") else ""))
 
     # ------------------------------------------------------------ progress bar
     def _time_key(self):
@@ -593,6 +656,7 @@ class ScanDialog(QDialog):
     def closeEvent(self, e):
         self._save_settings()
         self._ptimer.stop()
+        self._kill_size_proc()
         if self._proc is not None:
             self._cancel()
         super().closeEvent(e)
@@ -776,6 +840,7 @@ class ScanDialog(QDialog):
             self.lblMsg.setText("The %d-bit scan helper was not found." % int(dev.get("bits", 64)))
             return
         self._save_settings()
+        self._kill_size_proc()
         both = self._both_in_one()
         feeder = self.chkFeed.isChecked()
         pages = 2 if both else (50 if (feeder and not self._id_mode()) else 1)

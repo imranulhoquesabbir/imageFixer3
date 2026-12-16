@@ -21,21 +21,44 @@ import traceback
 
 BITS = struct.calcsize("P") * 8
 
+# every paper size we know: key, name shown to the person, TWAIN size code (TWSS_xxx), width, height in inches.
+SIZE_TABLE = (
+    ("a4", "A4", 1, 8.268, 11.693),
+    ("b5jis", "B5 (JIS)", 2, 7.165, 10.118),
+    ("letter", "Letter", 3, 8.5, 11.0),
+    ("legal", "Legal", 4, 8.5, 14.0),
+    ("a5", "A5", 5, 5.827, 8.268),
+    ("b4", "B4 (ISO)", 6, 9.843, 13.898),
+    ("b6", "B6 (ISO)", 7, 4.921, 6.929),
+    ("ledger", "Ledger / Tabloid (11 x 17)", 9, 11.0, 17.0),
+    ("executive", "Executive", 10, 7.25, 10.5),
+    ("a3", "A3", 11, 11.693, 16.535),
+    ("a6", "A6", 13, 4.134, 5.827),
+    ("b5", "B5 (ISO)", 29, 6.929, 9.843),
+    ("b4jis", "B4 (JIS)", 38, 10.118, 14.331),
+    ("b6jis", "B6 (JIS)", 39, 5.039, 7.165),
+)
+TWSS_MAXSIZE = 57                  # "the biggest the scanner can do"
 # paper size in inches (width, height).  None = the scanner's own maximum / the size the driver chooses.
-PAPER = {
-    "max": None,
-    "a4": (8.268, 11.693),
-    "a5": (5.827, 8.268),
-    "a3": (11.693, 16.535),
-    "b5": (6.929, 9.843),
-    "letter": (8.5, 11.0),
-    "legal": (8.5, 14.0),
-}
+PAPER = {"max": None}
+SIZE_CODE = {}
+CODE_KEY = {}
+for _k, _n, _c, _w, _h in SIZE_TABLE:
+    PAPER[_k] = (_w, _h)
+    SIZE_CODE[_k] = _c
+    CODE_KEY[_c] = _k
+SIZE_NAME = {k: n for k, n, _c, _w, _h in SIZE_TABLE}
 
 # TWAIN numbers (twain.h) - written as numbers so it does not matter how the python wrapper names them
 CAP_XFERCOUNT = 0x0001
 ICAP_PIXELTYPE = 0x0101
 ICAP_UNITS = 0x0102
+ICAP_PHYSICALWIDTH = 0x1111
+ICAP_PHYSICALHEIGHT = 0x1112
+ICAP_SUPPORTEDSIZES = 0x1122
+ICAP_AUTOMATICBORDERDETECTION = 0x1150
+ICAP_AUTOSIZE = 0x1156                 # 0 none, 1 auto (the scanner measures the paper), 2 current
+ICAP_AUTOMATICLENGTHDETECTION = 0x1158
 ICAP_XRESOLUTION = 0x1118
 ICAP_YRESOLUTION = 0x1119
 CAP_FEEDERENABLED = 0x1002
@@ -151,6 +174,111 @@ def _dib_to_file(handle, path):
             pass
 
 
+def _cap_items(res):
+    """The list of values inside whatever get_capability gave back (a single value, a list, or (current, default, list))."""
+    try:
+        v = res[1] if isinstance(res, (tuple, list)) and len(res) == 2 else res
+        if isinstance(v, (tuple, list)):
+            lists = [x for x in v if isinstance(x, (list, tuple))]
+            if lists:
+                return list(lists[0])
+            if len(v) >= 3 and isinstance(v[2], (list, tuple)):
+                return list(v[2])
+            return list(v)
+        return [v]
+    except Exception:
+        return []
+
+
+def _cap_float(src, cid):
+    try:
+        it = _cap_items(_pick(src, "get_capability", "GetCapability")(cid))
+        return float(it[0]) if it else 0.0
+    except Exception:
+        return 0.0
+
+
+def twain_sizes(a):
+    """Asks the driver which paper sizes it supports.  Answer: event 'sizes' with the size keys, their names and the biggest paper."""
+    import twain
+    owner = make_owner()
+    sm = twain.SourceManager(owner)
+    src = None
+    try:
+        open_source = _pick(sm, "open_source", "OpenSource")
+        src = open_source(a.source) if a.source else open_source()
+        if src is None:
+            return {"sizes": [], "maxw": 0, "maxh": 0}
+        try:
+            _pick(src, "set_capability", "SetCapability")(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES)
+        except Exception:
+            pass
+        codes, raw = [], ""
+        try:
+            res = _pick(src, "get_capability", "GetCapability")(ICAP_SUPPORTEDSIZES)
+            raw = repr(res)[:200]
+            codes = [int(x) for x in _cap_items(res) if isinstance(x, (int, float))]
+        except Exception as ex:
+            raw = "error: %s" % (str(ex).splitlines()[0] if str(ex) else type(ex).__name__)
+        maxw = _cap_float(src, ICAP_PHYSICALWIDTH)
+        maxh = _cap_float(src, ICAP_PHYSICALHEIGHT)
+        sizes = []
+        for c in codes:
+            if c in CODE_KEY:
+                k = CODE_KEY[c]
+                sizes.append({"key": k, "name": SIZE_NAME[k]})
+            elif c not in (0, TWSS_MAXSIZE):
+                sizes.append({"key": "twss%d" % c, "name": "Size #%d (driver)" % c})
+        return {"sizes": sizes, "maxw": maxw, "maxh": maxh, "raw": raw}
+    finally:
+        if src is not None:
+            try:
+                src.close()
+            except Exception:
+                pass
+        try:
+            sm.close()
+        except Exception:
+            pass
+
+
+def _twain_paper(src, a, cap):
+    """Tells the scanner the paper size.  A fixed size: the driver's own size list first (office scanners obey that one), the
+    scan frame second.  Auto: the biggest area + the driver's paper measuring, so a long page (Legal, B4, A3) is never cut."""
+    set_layout = _pick(src, "set_image_layout", "SetImageLayout")
+    done = []
+    if a.size == "max":
+        if cap(ICAP_SUPPORTEDSIZES, TWTY_UINT16, TWSS_MAXSIZE, None):
+            done.append("biggest size")
+        else:
+            pw, ph = _cap_float(src, ICAP_PHYSICALWIDTH), _cap_float(src, ICAP_PHYSICALHEIGHT)
+            if pw > 0 and ph > 0:
+                try:
+                    set_layout((0.0, 0.0, pw, ph))
+                    done.append("scan area %.1f x %.1f in" % (pw, ph))
+                except Exception:
+                    pass
+        autos = [(ICAP_AUTOMATICBORDERDETECTION, TWTY_BOOL, True, "border detection"), (ICAP_AUTOSIZE, TWTY_UINT16, 1, "auto size")]
+        if a.feeder:
+            autos.append((ICAP_AUTOMATICLENGTHDETECTION, TWTY_BOOL, True, "length detection"))
+        for cid, ty, val, name in autos:
+            if cap(cid, ty, val, None):
+                done.append(name)
+        note("Auto paper size: " + (", ".join(done) if done else "the driver accepted nothing, its own default is used"))
+        return
+    code = SIZE_CODE.get(a.size)
+    if not code and str(a.size).startswith("twss") and str(a.size)[4:].isdigit():
+        code = int(str(a.size)[4:])
+    if code and cap(ICAP_SUPPORTEDSIZES, TWTY_UINT16, code, None):
+        return
+    size = PAPER.get(a.size)
+    if size:
+        try:
+            set_layout((0.0, 0.0, float(size[0]), float(size[1])))
+        except Exception as ex:
+            note("paper size not set (%s)" % (str(ex).splitlines()[0] if str(ex) else type(ex).__name__))
+
+
 def twain_scan(a):
     import twain
     pages = []
@@ -169,8 +297,11 @@ def twain_scan(a):
         def cap(cid, ty, val, label):
             try:
                 set_cap(cid, ty, val)
+                return True
             except Exception as ex:
-                note("%s not set (%s)" % (label, str(ex).splitlines()[0] if str(ex) else type(ex).__name__))
+                if label:
+                    note("%s not set (%s)" % (label, str(ex).splitlines()[0] if str(ex) else type(ex).__name__))
+                return False
 
         cap(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES, "units")
         if a.mode in PIXEL:
@@ -184,12 +315,8 @@ def twain_scan(a):
             cap(CAP_AUTOFEED, TWTY_BOOL, True, "auto feed")
             cap(CAP_DUPLEXENABLED, TWTY_BOOL, bool(a.duplex), "both sides")
         cap(CAP_XFERCOUNT, TWTY_INT16, int(a.max_pages) if a.feeder else 1, "page count")
-        size = PAPER.get(a.size)
-        if size and not a.ui:
-            try:
-                _pick(src, "set_image_layout", "SetImageLayout")((0.0, 0.0, float(size[0]), float(size[1])))
-            except Exception as ex:
-                note("paper size not set (%s)" % (str(ex).splitlines()[0] if str(ex) else type(ex).__name__))
+        if not a.ui:
+            _twain_paper(src, a, cap)
 
         show = bool(a.ui)
         stage("scanning")
@@ -332,14 +459,11 @@ def wia_scan(a):
     _wia_set(iprops, 6147, dpi, "resolution")
     _wia_set(iprops, 6148, dpi)
     size = PAPER.get(a.size)
-    if size:
-        bw, bh = size
-        try:                                                # the glass is smaller than the paper: use the glass
-            if 3074 in dprops and 3075 in dprops:
-                bw = min(bw, int(dprops[3074].Value) / 1000.0)
-                bh = min(bh, int(dprops[3075].Value) / 1000.0)
-        except Exception:
-            pass
+    glass_w, glass_h = _wia_max_inches(dprops, a.feeder)
+    if size or (glass_w and glass_h):                       # Auto: the biggest area the scanner has, never a smaller default
+        bw, bh = size if size else (glass_w, glass_h)
+        if glass_w and glass_h:                             # the glass is smaller than the paper: use the glass
+            bw, bh = min(bw, glass_w), min(bh, glass_h)
         _wia_set(iprops, 6149, 0)
         _wia_set(iprops, 6150, 0)
         _wia_set(iprops, 6151, int(bw * dpi), "paper width")
@@ -360,6 +484,35 @@ def wia_scan(a):
         if not a.feeder or n >= int(a.max_pages):
             break
     return pages
+
+
+def _wia_max_inches(dprops, feeder):
+    """(width, height) in inches of the biggest paper this WIA scanner takes (feeder sheet size or glass), or (0, 0)."""
+    def val(pid):
+        try:
+            return int(dprops[pid].Value) / 1000.0 if pid in dprops else 0.0
+        except Exception:
+            return 0.0
+    w, h = (val(3076), val(3077)) if feeder else (0.0, 0.0)
+    if not (w and h):
+        w, h = val(3074), val(3075)
+    return w, h
+
+
+def wia_sizes(a):
+    import win32com.client as wc
+    dm = wc.Dispatch("WIA.DeviceManager")
+    infos = dm.DeviceInfos
+    for i in range(1, infos.Count + 1):
+        if str(infos.Item(i).DeviceID) == a.source:
+            dev = infos.Item(i).Connect()
+            w, h = _wia_max_inches(_props(dev), bool(a.feeder))
+            if not (w and h):
+                return {"sizes": [], "maxw": 0, "maxh": 0}
+            sizes = [{"key": k, "name": n} for k, n, _c, pw, ph in SIZE_TABLE
+                     if (pw <= w + 0.05 and ph <= h + 0.05) or (ph <= w + 0.05 and pw <= h + 0.05)]
+            return {"sizes": sizes, "maxw": w, "maxh": h}
+    return {"sizes": [], "maxw": 0, "maxh": 0}
 
 
 # ------------------------------------------------------------------ commands
@@ -383,6 +536,16 @@ def cmd_list(a):
     return 0
 
 
+def cmd_sizes(a):
+    try:
+        res = wia_sizes(a) if a.kind == "wia" else twain_sizes(a)
+    except Exception as ex:
+        res = {"sizes": [], "maxw": 0, "maxh": 0, "raw": "error: %s" % ex}
+    res["event"] = "sizes"
+    emit(res)
+    return 0
+
+
 def cmd_scan(a):
     stage("start")
     os.makedirs(a.dir, exist_ok=True)
@@ -401,6 +564,11 @@ def main(argv=None):
     pl = sub.add_parser("list")
     pl.add_argument("--out")
     pl.add_argument("--wia", type=int, default=1)
+    pz = sub.add_parser("sizes")
+    pz.add_argument("--out")
+    pz.add_argument("--kind", choices=("twain", "wia"), required=True)
+    pz.add_argument("--source", default="")
+    pz.add_argument("--feeder", type=int, default=0)
     ps = sub.add_parser("scan")
     ps.add_argument("--out")
     ps.add_argument("--kind", choices=("twain", "wia"), required=True)
@@ -416,7 +584,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     _OUT["path"] = a.out
     try:
-        return cmd_list(a) if a.cmd == "list" else cmd_scan(a)
+        return cmd_list(a) if a.cmd == "list" else cmd_sizes(a) if a.cmd == "sizes" else cmd_scan(a)
     except SystemExit:
         raise
     except BaseException as ex:                           # always an answer, never a silent crash
