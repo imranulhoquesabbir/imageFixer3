@@ -576,7 +576,14 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
         <p class="mut" id="pnote"></p>
       </div>
       <div class="two">
-        <div class="field"><label>Paper size</label><select id="paper"></select></div>
+        <div class="field"><label>Paper size</label><select id="paper"></select>
+          <details><summary>Custom size</summary>
+            <input id="cname" placeholder="Name" maxlength="40">
+            <input id="cw" type="number" min="50" max="1200" placeholder="Width mm">
+            <input id="ch" type="number" min="50" max="1200" placeholder="Height mm">
+            <button type="button" onclick="customSave()">Save</button>
+            <button type="button" onclick="customSave(true)">Delete selected</button>
+          </details></div>
         <div class="field"><label>Orientation</label>
           <select id="orient">
             <option value="auto">Auto</option>
@@ -1215,6 +1222,22 @@ async function loadCaps(){
   $('#dnote').textContent=`Driver default: ${CAPS.defaults.paper||'?'}, ${CAPS.defaults.color?'Color':'B&W'}${CAPS.duplex?', '+dn[CAPS.defaults.duplex]:''}`;
   loadProfiles();
   pvRender();
+}
+
+async function customSave(del){
+  const cur=CAPS.papers.find(p=>p.name===$('#paper').value);
+  const name=del?$('#paper').value:$('#cname').value.trim(), w=+$('#cw').value, h=+$('#ch').value;
+  if(del&&!(cur&&cur.mine)){toast('Select one of your own sizes first');return}
+  const old=CAPS.papers.find(p=>p.name===name);
+  const r=await api('/api/custom',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name,w,h,delete:!!del,taken:!!(old&&!old.mine)})});
+  const j=await r.json();
+  if(j.error){toast(j.error);return}
+  await loadCaps();
+  if(!del){
+    $('#paper').value=name;$('#paper').dispatchEvent(new Event('change'));pvRefresh();
+    toast(w<148||w>297||h<210||h>420?'Saved. Note: outside 148-297 x 210-420 mm, the e-STUDIO2523AD may not feed it':'Saved: '+name);
+  }
 }
 
 /* ---- profiles ---- */
