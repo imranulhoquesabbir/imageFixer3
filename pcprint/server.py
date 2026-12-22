@@ -1486,6 +1486,32 @@ def printer():
         DRV_LOCK.release()
 
 
+# ------------------------------------------------------------- own paper sizes
+@app.post("/api/custom")
+def custom_size():
+    d = request.get_json(silent=True) or {}
+    name = str(d.get("name", "")).strip()[:40]
+    sizes = printing.load_custom()
+    if d.get("delete"):
+        sizes.pop(name, None)
+    else:
+        try:
+            w, h = float(d["w"]), float(d["h"])
+        except (KeyError, TypeError, ValueError):
+            return jsonify(error="Type width and height in mm"), 400
+        if not name:
+            return jsonify(error="Type a name"), 400
+        if not (50 <= w <= 1200 and 50 <= h <= 1200):
+            return jsonify(error="Width and height must be 50 to 1200 mm"), 400
+        if name not in sizes and d.get("taken"):
+            return jsonify(error="This name is already used by the printer"), 400
+        sizes[name] = [w, h]
+    printing.save_custom(sizes)
+    DRV_CACHE.clear()
+    AREA_CACHE.clear()
+    return jsonify(ok=True)
+
+
 # ------------------------------------------------------------- profiles
 def load_profiles():
     try:
