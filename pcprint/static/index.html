@@ -349,6 +349,11 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
 @media(max-width:1100px){#bar .tb{min-width:40px;padding:3px 4px}}
 
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+#csize{border:1px solid var(--bd);border-radius:11px;padding:0 10px;margin-bottom:10px}
+#csize summary{cursor:pointer;color:var(--pri);font-weight:600;font-size:13px;padding:9px 0}
+#csize[open]{padding-bottom:10px}
+#csize p{margin:0 0 8px}
+.cbtns{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
 </style>
 </head>
 <body class="s1">
@@ -577,13 +582,7 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
       </div>
       <div class="two">
         <div class="field"><label>Paper size</label><select id="paper"></select>
-          <details><summary>Custom size</summary>
-            <input id="cname" placeholder="Name" maxlength="40">
-            <input id="cw" type="number" min="50" max="1200" placeholder="Width mm">
-            <input id="ch" type="number" min="50" max="1200" placeholder="Height mm">
-            <button type="button" onclick="customSave()">Save</button>
-            <button type="button" onclick="customSave(true)">Delete selected</button>
-          </details></div>
+          </div>
         <div class="field"><label>Orientation</label>
           <select id="orient">
             <option value="auto">Auto</option>
@@ -600,6 +599,21 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
         <div class="field"><label>Copies</label><input id="copies" type="number" min="1" max="99" value="1" inputmode="numeric"></div>
         <div class="field"><label>Scaling</label><select id="scale"></select></div>
       </div>
+        <details id="csize">
+          <summary>+ Custom paper size</summary>
+          <div class="field"><label for="cname">Name</label><input type="text" id="cname" placeholder="e.g. Amar card" maxlength="40"></div>
+          <div class="field"><label for="cunit">Unit</label><select id="cunit" onchange="cUnit(this.value)"><option value="in">inch</option><option value="cm">cm</option><option value="mm">mm</option></select></div>
+          <div class="two">
+            <div class="field"><label for="cw">Width</label><input type="number" id="cw" min="0" step="any"></div>
+            <div class="field"><label for="ch">Height</label><input type="number" id="ch" min="0" step="any"></div>
+          </div>
+          <p class="mut">e-STUDIO2523AD: width 5.83-11.69 inch (148-297 mm), height 8.27-16.54 inch (210-420 mm)</p>
+          <div class="cbtns">
+            <button type="button" class="p" onclick="customSave()">Save size</button>
+            <button type="button" class="x" onclick="customSave(true)">Delete selected</button>
+          </div>
+        </details>
+        
       <div id="pctbox" class="row" hidden style="margin-bottom:6px">
         <button id="pctm" type="button" aria-label="Less"><svg class="ic i-minus" aria-hidden="true"><use href="#i-minus"/></svg></button>
         <input id="pct" type="number" min="10" max="400" step="5" value="100" inputmode="numeric" style="width:80px">
@@ -1224,9 +1238,19 @@ async function loadCaps(){
   pvRender();
 }
 
+const CMM={in:25.4,cm:10,mm:1};
+let CU='mm';
+function cUnit(u){   // change the unit: the typed numbers keep the same real size
+  ['#cw','#ch'].forEach(i=>{const e=$(i);if(e.value)e.value=+(e.value*CMM[CU]/CMM[u]).toFixed(3)});
+  CU=u;$('#cunit').value=u;
+}
+$('#csize').addEventListener('toggle',async()=>{   // opening the box: take the unit chosen in Image Fixer
+  if(!$('#csize').open)return;
+  try{const u=(await (await api('/api/unit')).json()).unit;cUnit(CMM[u]?u:'in')}catch{}
+});
 async function customSave(del){
   const cur=CAPS.papers.find(p=>p.name===$('#paper').value);
-  const name=del?$('#paper').value:$('#cname').value.trim(), w=+$('#cw').value, h=+$('#ch').value;
+  const name=del?$('#paper').value:$('#cname').value.trim(), w=+($('#cw').value*CMM[CU]).toFixed(1), h=+($('#ch').value*CMM[CU]).toFixed(1);
   if(del&&!(cur&&cur.mine)){toast('Select one of your own sizes first');return}
   const old=CAPS.papers.find(p=>p.name===name);
   const r=await api('/api/custom',{method:'POST',headers:{'Content-Type':'application/json'},
