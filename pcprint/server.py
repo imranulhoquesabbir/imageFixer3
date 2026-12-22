@@ -1487,6 +1487,16 @@ def printer():
 
 
 # ------------------------------------------------------------- own paper sizes
+@app.get("/api/unit")
+def app_unit():
+    """The unit chosen in Image Fixer (px / mm / cm / in)."""
+    try:
+        import units
+        return jsonify(unit=units.get_unit())
+    except Exception:
+        return jsonify(unit="mm")
+
+
 @app.post("/api/custom")
 def custom_size():
     d = request.get_json(silent=True) or {}
