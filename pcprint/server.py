@@ -4,6 +4,7 @@ from flask import Flask, request, jsonify, send_file, session
 import fitz
 from PIL import Image, ImageOps, ImageDraw, ImageFont, ImageGrab
 from . import printing
+from . import vector
 
 
 def res(p):
@@ -16,7 +17,7 @@ FILES = {}
 ORDER = []
 GONE = {}   # file id -> set of page numbers removed with the red cross (shared by PC and phone)
 JOBS = {}
-LOCK = threading.Lock()    # fitz is not thread safe
+LOCK = threading.RLock()   # fitz is not thread safe
 SLOCK = threading.Lock()   # file list changes
 REV = {"n": 0}
 NOTICE = {"t": ""}
@@ -54,7 +55,7 @@ LOCAL = ("127.0.0.1", "::1")
 PH = {"ok": False, "port": 0, "fails": 0, "until": 0}
 PH_FILE = os.path.join(CFG_DIR, "phone.json")
 SREV = {"n": 0}
-LOCAL_ONLY = ("/api/add", "/api/pick", "/api/paste", "/api/autostart", "/api/phone/", "/api/x", "/api/update", "/api/save")   # /api/savedir, /api/savepdf: write to this PC's disk
+LOCAL_ONLY = ("/api/add", "/api/pick", "/api/paste", "/api/autostart", "/api/traymode", "/api/phone/", "/api/x", "/api/update", "/api/save", "/api/ui/")   # /api/savedir, /api/savepdf: write to this PC's disk
 
 
 def origin():
@@ -241,9 +242,17 @@ def pub(f):
             "asps": f.get("asps") or [], "gone": sorted(GONE.get(f["id"], ()))}
 
 
+@app.get("/qr")
+def qr_page():
+    """Small page for the tray icon's 'Show phone QR' window (PC only: phones get 'forbidden' from guard)."""
+    r = send_file(res("static/qr.html"))
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
 # Inside Image Fixer: no phone link and no PC Print auto update (Image Fixer has its own)
 EMBED_HEAD = ("<script>window.EMBED=1</script>"
-              "<style>#bph,#phpanel,#upddd{display:none!important}</style>")
+              "<style>#bph,#phpanel,#upddd{display:none!important}#close{display:inline-flex!important}</style>")
 
 
 @app.get("/")
@@ -259,6 +268,37 @@ def index():
 @app.get("/api/ping")
 def ping():
     return jsonify(app="pcprint")
+
+
+# The PC window is a separate process that can be closed while this program keeps running in the tray (phone QR stays active).
+# What only the window knows (ticked pages, Transform changes) is kept here, so a new window shows the same work again.
+# Kept in memory only, like the file list: gone when the program quits.
+UIST = {"state": ""}
+UIBR = {"port": 0}      # local port of the window process that opens the file / folder dialogs (see app.py ui_main)
+
+
+@app.get("/api/ui/state")
+def ui_state_get():
+    return jsonify(state=UIST["state"])
+
+
+@app.post("/api/ui/state")
+def ui_state_set():
+    d = request.get_json(silent=True) or {}
+    s = d.get("state")
+    if isinstance(s, str) and len(s) < 8_000_000:
+        UIST["state"] = s
+    return jsonify(ok=True)
+
+
+@app.post("/api/ui/register")
+def ui_register():
+    d = request.get_json(silent=True) or {}
+    try:
+        UIBR["port"] = int(d.get("port") or 0)
+    except Exception:
+        UIBR["port"] = 0
+    return jsonify(ok=True)
 
 
 def _hang_trace():
@@ -446,6 +486,25 @@ def xpick():
     return jsonify(**register_extra(paths or []))
 
 
+@app.get("/api/traymode")
+def traymode_get():
+    h = HOOKS.get("traymode_get")
+    return jsonify(available=bool(h), on=bool(h()) if h else True)
+
+
+@app.post("/api/traymode")
+def traymode_set():
+    h = HOOKS.get("traymode_set")
+    if not h:
+        return jsonify(error="Not available"), 400
+    on = bool((request.get_json(silent=True) or {}).get("on"))
+    try:
+        h(on)
+    except Exception as e:
+        return jsonify(error=str(e)), 500
+    return jsonify(on=on)
+
+
 @app.get("/api/autostart")
 def autostart_get():
     h = HOOKS.get("autostart_get")
@@ -574,6 +633,7 @@ def del_all():
             drop_file(fid)
         ORDER.clear()
         GONE.clear()
+        UIST["state"] = ""
         bump()
     return jsonify(ok=True)
 
@@ -749,16 +809,6 @@ def stamp(img, num, ppmm):
 
 
 # ------------------------------------------------------------- drawing
-def get_turn(v):
-    """The Rotate picture setting: None = automatic turn, or 0 / 90 / 180 / 270 degrees clockwise (exactly that)."""
-    if v is None or str(v).strip().lower() in ("", "auto"):
-        return None
-    try:
-        return (int(round(float(v) / 90.0)) * 90) % 360
-    except Exception:
-        return None
-
-
 def get_pct(v):
     """Custom scaling percent (of actual size), kept between 10 and 400."""
     try:
@@ -792,6 +842,32 @@ def should_turn(w, h, aw, ah, real=None):
         fits_turned = h * real <= aw + 0.5 and w * real <= ah + 0.5
         return (not fits) and fits_turned
     return min(aw / float(h), ah / float(w)) >= 1.15 * min(aw / float(w), ah / float(h))
+
+
+def get_turn(v):
+    """The Rotate picture setting: None = automatic turn, or 0 / 90 / 180 / 270 degrees clockwise (exactly that)."""
+    if v is None or str(v).strip().lower() in ("", "auto"):
+        return None
+    try:
+        return (int(round(float(v) / 90.0)) * 90) % 360
+    except Exception:
+        return None
+
+
+def jpeg_draft(img, need_long):
+    """A big JPEG (phone photo, 12-50 MP) that is only shown smaller: the decoder itself skips the detail that is not needed
+    (JPEG draft mode), 2-8x faster and far less memory. need_long = pixels the LONG side must still have afterwards.
+    Must be called right after Image.open, before the picture is read. Does nothing for other formats / small pictures."""
+    try:
+        if img.format != "JPEG":
+            return
+        w, h = img.size
+        k = float(need_long) / max(w, h)
+        if k >= 0.5:
+            return
+        img.draft("RGB", (max(1, int(w * k) + 1), max(1, int(h * k) + 1)))
+    except Exception:
+        pass
 
 
 def compose(f, idx, W, H, mono, rotate=True, mode="fit", ppmm=None, pct=100.0, turn=None):
@@ -831,14 +907,15 @@ def compose(f, idx, W, H, mono, rotate=True, mode="fit", ppmm=None, pct=100.0, t
             dpi = 300.0
         if dpi < 1:
             dpi = 300.0
-        if mode == "fit" and img.format == "JPEG":   # a big JPEG shown small: the decoder itself skips the extra detail (2x faster)
-            img.draft("RGB", (max(W, H), max(W, H)))
+        if mode == "fit":                            # a big JPEG shown small: the decoder itself skips the extra detail
+            jpeg_draft(img, max(W, H))
         img = flatten(ImageOps.exif_transpose(img))
         iw, ih = img.size
         deg = turn if turn is not None else (270 if (rotate and should_turn(iw, ih, W, H, (ppmm * 25.4 / dpi * (pct / 100.0 if mode == "custom" else 1.0)) if (mode in ("actual", "custom") and ppmm) else None)) else 0)
         fw, fh = (ih, iw) if deg in (90, 270) else (iw, ih)
         s = pick(fw, fh, 25.4 / dpi)
-        img = img.resize((max(1, int(iw * s)), max(1, int(ih * s))), Image.LANCZOS)
+        # reducing_gap: a big picture shown small is first halved quickly (box filter), then resized - much faster, same look
+        img = img.resize((max(1, int(iw * s)), max(1, int(ih * s))), Image.LANCZOS, reducing_gap=(3.0 if mode == "fit" else None))
         if mono:
             img = img.convert("L")
     if deg:
@@ -895,6 +972,16 @@ def nup_grid(n, aw, ah, asp):
     return (best[1], best[2]) if best else (n, 1)
 
 
+def nup_cell_asp(e, lay, aw, ah):
+    """width / height of what one page shows in an N-up cell: the page itself, or the whole sheet when the page has a
+    Transform layout (or is an added blank page)."""
+    f, p = e[0], e[1]
+    vk = e[2] if len(e) > 2 else None
+    if vk or (lay and (vk or f"{f['id']}:{p}") in lay):
+        return aw / float(ah)
+    return nup_asp(f, p)
+
+
 def nup_asp(f, idx):
     """width / height of a page (used to choose the grid)."""
     try:
@@ -907,42 +994,68 @@ def nup_asp(f, idx):
 
 
 def parse_group(s):
-    """'fileid:page,fileid:page' -> [(file, page index)], bad entries dropped."""
+    """'fileid:page,fileid:page' -> [(file, page index)], bad entries dropped.
+    A page changed in Transform is written 'fileid:page~addedKey~serial' -> (file, page, addedKey or None, serial)."""
     out = []
     for t in str(s or "").split(",")[:max(NUP_CHOICES)]:
-        fid, _, p = t.rpartition(":")
+        base, *rest = t.split("~")
+        fid, _, p = base.rpartition(":")
         f = FILES.get(fid)
         try:
             p = int(p)
         except Exception:
             continue
         if f and 0 <= p < f["pages"]:
-            out.append((f, p))
+            if rest:
+                try:
+                    nn = int(rest[1]) if len(rest) > 1 and rest[1] else None
+                except Exception:
+                    nn = None
+                out.append((f, p, (rest[0] or None), nn))
+            else:
+                out.append((f, p))
     return out
 
 
-def nup_sheet(group, W, H, mono, ppmm, nargs, grid):
+def nup_sheet(group, W, H, mono, ppmm, nargs, grid, lay=None):
     """One printed sheet with several pages on it (W x H pixels, ppmm pixels per mm).
     Every page is fitted whole into its own cell (nothing cut off, turned 90 degrees when that is bigger).
-    The page number is drawn on each page itself, smaller in the same ratio as the page."""
+    The page number is drawn on each page itself, smaller in the same ratio as the page.
+    lay = Transform layout {page key: items}: a page changed there (or an added blank page) is drawn as its whole sheet,
+    exactly as Transform made it, and that sheet is fitted into the cell."""
+    lay = lay or {}
     cols, rows = grid
     white = 255 if mono else (255, 255, 255)
     canvas = Image.new("L" if mono else "RGB", (W, H), white)
     gap = max(0, round(NUP_GAP * ppmm))
     cw, ch = max(1, (W - gap * (cols - 1)) // cols), max(1, (H - gap * (rows - 1)) // rows)
     k = min(1.0, math.sqrt((cw * ch) / float(W * H)))   # how much smaller than a whole sheet
-    for i, (f, p) in enumerate(group[:cols * rows]):
+    for i, e in enumerate(group[:cols * rows]):
+        f, p = e[0], e[1]
+        vk = e[2] if len(e) > 2 else None
+        nn = e[3] if len(e) > 3 else None
+        lk = vk or f"{f['id']}:{p}"
+        moved = bool(vk) or lk in lay
         r, c = divmod(i, cols)
-        asp = nup_asp(f, p)
+        asp = (W / float(H)) if moved else nup_asp(f, p)
         _, turn = _nup_fit(cw, ch, asp)
         tw, th = (ch, cw) if turn else (cw, ch)       # the cell, in the page's own direction
         s = min(tw / asp, th)                         # page height in pixels when it fills the cell
         pw, ph = max(1, round(s * asp)), max(1, round(s))
-        num = numspec(nargs, f["id"], p)
+        na = {key: nargs[key] for key in nargs.keys()}
+        if nn:
+            na["nn"] = nn
+        num = numspec(na, f["id"], p)
         if num:
             num = {**num, "size": num["size"] * k, "margin": num["margin"] * k}
         # the tile is exactly the page (no white border), so the page number sits at the page's own edge
-        tile = sheet(f, p, pw, ph, mono, "fit", ppmm, 100.0, num, rotate=False)
+        if moved:
+            full = compose_items(W, H, mono, ppmm, clean_items(lay.get(lk, []), (f, p)))
+            tile = full if full.size == (pw, ph) else full.resize((pw, ph), Image.LANCZOS)
+            if num:
+                stamp(tile, num, ppmm)
+        else:
+            tile = sheet(f, p, pw, ph, mono, "fit", ppmm, 100.0, num, rotate=False)
         if turn:
             tile = tile.rotate(90, expand=True)   # the page number turns together with the page
         canvas.paste(tile, (c * (cw + gap) + (cw - tile.width) // 2, r * (ch + gap) + (ch - tile.height) // 2))
@@ -1005,9 +1118,10 @@ def load_source(f, idx, want_w, mono):
                                 colorspace=fitz.csGRAY if mono else fitz.csRGB, alpha=False)
             return Image.frombytes("L" if mono else "RGB", (pix.width, pix.height), pix.samples)
     img = Image.open(f["path"])
+    jpeg_draft(img, want_w)                  # only when it is going to be reduced a lot (never for crop_source: want_w is huge there)
     img = flatten(ImageOps.exif_transpose(img))
     if img.width > want_w:
-        img = img.resize((max(1, int(want_w)), max(1, int(img.height * want_w / img.width))), Image.LANCZOS)
+        img = img.resize((max(1, int(want_w)), max(1, int(img.height * want_w / img.width))), Image.LANCZOS, reducing_gap=3.0)
     return img.convert("L") if mono else img
 
 
@@ -1206,6 +1320,60 @@ def want_hq():
     return request.args.get("hq") == "1"
 
 
+def nup_vector(page, ox, oy, group, AW, AH, sc, nargs, grid, lay, src, text_only=False):
+    """Same layout as nup_sheet(), but untouched PDF pages stay real PDF content.
+    AW x AH = printable area in raster pixels (for the pages that must be pictures), sc = pixels per mm."""
+    MM = vector.MM
+    W, H = AW / sc * MM, AH / sc * MM
+    cols, rows = grid
+    gap = NUP_GAP * MM
+    cw, ch = (W - gap * (cols - 1)) / cols, (H - gap * (rows - 1)) / rows
+    k = min(1.0, math.sqrt((cw * ch) / (W * H)))
+    for i, e in enumerate(group[:cols * rows]):
+        f, p = e[0], e[1]
+        vk = e[2] if len(e) > 2 else None
+        nn = e[3] if len(e) > 3 else None
+        lk = vk or f"{f['id']}:{p}"
+        moved = bool(vk) or lk in lay
+        r, c = divmod(i, cols)
+        asp = (W / H) if moved else nup_asp(f, p)
+        _, turn = _nup_fit(cw, ch, asp)
+        tw, th = (ch, cw) if turn else (cw, ch)
+        h = min(tw / asp, th)
+        w = h * asp
+        bw, bh = (h, w) if turn else (w, h)          # size on the paper
+        x = ox + c * (cw + gap) + (cw - bw) / 2
+        y = oy + r * (ch + gap) + (ch - bh) / 2
+        na = {key: nargs[key] for key in nargs.keys()}
+        if nn:
+            na["nn"] = nn
+        num = numspec(na, f["id"], p)
+        if num:
+            num = {**num, "size": num["size"] * k, "margin": num["margin"] * k}
+        if text_only and (moved or f["kind"] != "pdf"):
+            continue
+        if not moved and f["kind"] == "pdf":
+            with LOCK:
+                one = src.page(f["path"], p)
+                tile = vector.area_page(one, w, h, "fit", 100.0, None, False, should_turn)
+                if num:
+                    vector.stamp(tile[0], num)
+        else:
+            pxw, pxh = max(1, round(w / MM * sc)), max(1, round(h / MM * sc))
+            if moved:
+                img = compose_items(AW, AH, False, sc, clean_items(lay.get(lk, []), (f, p))).resize((pxw, pxh), Image.LANCZOS)
+                if num:
+                    stamp(img, num, sc)
+            else:
+                img = sheet(f, p, pxw, pxh, False, "fit", sc, 100.0, num, rotate=False)
+            data = encode_save_page(img)
+            with LOCK:
+                tile = fitz.open()
+                tile.new_page(width=w, height=h).insert_image(fitz.Rect(0, 0, w, h), stream=data)
+        with LOCK:
+            vector.put(page, fitz.Rect(x, y, x + bw, y + bh), tile, 270 if turn else 0)
+
+
 def send_img(img, hq=False):
     """Pictures are cached by the window for a while (the address holds every setting that changes the picture).
     Before: 'no-store' - every time a picture scrolled out of view and back, or the zoom changed, it was drawn
@@ -1223,6 +1391,7 @@ def send_img(img, hq=False):
 
 DRV_LOCK = threading.Lock()   # printer driver calls one at a time (many at once can freeze a driver)
 AREA_CACHE = {}               # (printer, paper, colour, duplex, orient) -> (time, area from the driver)
+AREA_BUSY = set()            # keys that are being asked again in the background
 AREA_TTL = 20.0               # seconds; the preview asks for the same area again for every page
 
 
@@ -1241,6 +1410,17 @@ def get_area(q, fresh=False):
     key = (q.get("printer", ""), q.get("paper"), q.get("color") == "color", q.get("duplex", "off"), orient)
     hit = AREA_CACHE.get(key)
     if hit and not fresh and time.time() - hit[0] < AREA_TTL:
+        return dict(hit[1])
+    if hit and not fresh:                       # an old answer exists: use it NOW, ask the driver again in the background
+        if key not in AREA_BUSY:
+            AREA_BUSY.add(key)
+
+            def again():
+                try:
+                    get_area(q, fresh=True)
+                finally:
+                    AREA_BUSY.discard(key)
+            threading.Thread(target=again, daemon=True).start()
         return dict(hit[1])
     if not DRV_LOCK.acquire(timeout=60 if fresh else 8):
         return dict(hit[1]) if hit else a       # driver is busy / stuck: use the last good answer
@@ -1329,6 +1509,23 @@ def area():
     return jsonify(get_area(request.args))
 
 
+LAYS = collections.OrderedDict()      # token -> Transform layout, for the N-up preview (GET addresses are too short for a layout)
+
+
+@app.post("/api/laytoken")
+def lay_token():
+    d = request.get_json(silent=True) or {}
+    lay = d.get("layout")
+    if not isinstance(lay, dict):
+        return jsonify(token="")
+    tok = hashlib.sha1(json.dumps(lay, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    LAYS[tok] = lay
+    LAYS.move_to_end(tok)
+    while len(LAYS) > 24:
+        LAYS.popitem(last=False)
+    return jsonify(token=tok)
+
+
 @app.get("/api/pageinfo")
 def pageinfo():
     """Natural size of a page in mm (used by the Transform tool)."""
@@ -1390,8 +1587,9 @@ def preview():
     group = parse_group(request.args.get("pg")) if nup > 1 else []
     if group:   # several pages on this sheet: the grid is chosen from the first page of the whole job
         first = parse_group(request.args.get("g0")) or group
-        grid = nup_grid(nup, a["aw"], a["ah"], nup_asp(*first[0]))
-        page = nup_sheet(group, AW, AH, mono, s, request.args, grid).convert("RGB")
+        lay_raw = LAYS.get(request.args.get("ly") or "") or {}
+        grid = nup_grid(nup, a["aw"], a["ah"], nup_cell_asp(first[0], lay_raw, a["aw"], a["ah"]))
+        page = nup_sheet(group, AW, AH, mono, s, request.args, grid, lay_raw).convert("RGB")
     elif request.args.get("blank") == "1":   # Transform tool: empty sheet, the pictures are drawn by the page
         page = Image.new("RGB", (AW, AH), (255, 255, 255))
         if num:
@@ -1412,6 +1610,68 @@ def preview():
         d.line((x2, y, x2, min(y + 6, y2)), fill=blue, width=2)
     d.rectangle((0, 0, W - 1, H - 1), outline=(120, 124, 132), width=2)
     return send_img(img, want_hq())
+
+
+class LiveSrc:
+    """Source pages for the preview's text layer (uses the open-document cache, call with LOCK held)."""
+    def page(self, path, idx):
+        one = fitz.open()
+        with pdf_doc(path) as d:
+            one.insert_pdf(d, from_page=idx, to_page=idx)
+        if one[0].rotation:
+            one[0].remove_rotation()
+        return one
+
+
+@app.get("/api/textlayer")
+def textlayer():
+    """Where every line of text is on the preview sheet, so it can be selected and copied.
+    Each line: [text, left, top, length, thickness, angle], as fractions of the paper (length and thickness of its width)."""
+    f, p = get_page()
+    if not f:
+        return "", 404
+    a = get_area(request.args)
+    MM = vector.MM
+    mode = request.args.get("scale", "fit")
+    if mode not in SCALES:
+        mode = "fit"
+    nup = get_nup(request.args.get("nup"))
+    group = parse_group(request.args.get("pg")) if nup > 1 else []
+    W, H, ox, oy = a["pw"] * MM, a["ph"] * MM, a["ox"] * MM, a["oy"] * MM
+    aw, ah = a["aw"] * MM, a["ah"] * MM
+    src = LiveSrc()
+    if group:
+        first = parse_group(request.args.get("g0")) or group
+        lay = LAYS.get(request.args.get("ly") or "") or {}
+        grid = nup_grid(nup, a["aw"], a["ah"], nup_cell_asp(first[0], lay, a["aw"], a["ah"]))
+        with LOCK:
+            out = fitz.open()
+            page = out.new_page(width=aw, height=ah)
+        sc = 4.0   # only used for sizes here, no pictures are made
+        nup_vector(page, 0, 0, group, int(a["aw"] * sc), int(a["ah"] * sc), sc, request.args, grid, lay, src, True)
+    elif f["kind"] != "pdf":
+        return jsonify(lines=[])
+    num = None if group else numspec(request.args, f["id"], p)
+    lines = []
+    with LOCK:
+        if not group:
+            out = vector.area_page(src.page(f["path"], p), aw, ah, mode, get_pct(request.args.get("pct")),
+                                   get_turn(request.args.get("turn")), True, should_turn)
+            if num:
+                vector.stamp(out[0], num)
+        sheet_rect = fitz.Rect(0, 0, aw, ah)
+        for block in out[0].get_text("dict", clip=sheet_rect)["blocks"]:
+            for ln in block.get("lines", []):
+                text = "".join(sp["text"] for sp in ln["spans"])
+                x0, y0, x1, y1 = ln["bbox"]
+                if not text.strip() or not sheet_rect.intersects(fitz.Rect(ln["bbox"])):
+                    continue
+                dx, dy = ln["dir"]
+                length, thick = (x1 - x0, y1 - y0) if abs(dx) >= abs(dy) else (y1 - y0, x1 - x0)
+                cx, cy = ox + (x0 + x1) / 2, oy + (y0 + y1) / 2
+                lines.append([text, (cx - length / 2) / W, (cy - thick / 2) / H, length / W, thick / W,
+                              round(math.degrees(math.atan2(dy, dx)), 2)])
+    return jsonify(lines=lines)
 
 
 DRV_CACHE = {}       # key -> (time, value): reading the printer list / paper sizes from the driver is slow
@@ -1494,7 +1754,7 @@ def app_unit():
         import units
         return jsonify(unit=units.get_unit())
     except Exception:
-        return jsonify(unit="mm")
+        return jsonify(unit="")
 
 
 @app.post("/api/custom")
@@ -1517,7 +1777,6 @@ def custom_size():
             return jsonify(error="This name is already used by the printer"), 400
         sizes[name] = [w, h]
     printing.save_custom(sizes)
-    DRV_CACHE.clear()
     AREA_CACHE.clear()
     return jsonify(ok=True)
 
@@ -1645,18 +1904,41 @@ def do_print():
     orient = "landscape" if d.get("orient") == "landscape" else "portrait"
     nup = get_nup(d.get("nup"))
     sheets, pcopies = None, copies
+    lay = d.get("layout") if isinstance(d.get("layout"), dict) else {}   # only sent when Transform changes are in use
     if nup > 1:   # N pages on one sheet; copies of a short job fill the sheet (see nup_plan)
-        sheets, pcopies = nup_plan([(f, p) for f, p, _ in pages], nup, copies)
+        sheets, pcopies = nup_plan([(f, p, vk, (i + 1) if lay else None) for i, (f, p, vk) in enumerate(pages)], nup, copies)
     jid = new_job({"state": "run", "done": 0, "total": (len(sheets) if sheets else len(pages)) * pcopies})
     color = d.get("color") == "color"
     profile = find_profile(d.get("printer", ""), d.get("profile"))  # None = normal way
     mode = d.get("scale") if d.get("scale") in SCALES else "fit"
     pct = get_pct(d.get("pct"))
     turn = get_turn(d.get("turn"))
-    lay = d.get("layout") if isinstance(d.get("layout"), dict) and not sheets else {}   # only sent when Transform is on
     nargs = job_numargs(d)
 
     page_items = job_items(pages, lay)
+    keep = set(d.get("keep") or [])   # pages Transform did not change
+    src = vector.Sources()
+
+    def vector_page(i, W, H, sc, grid):
+        """Sheet i as a one-page PDF (size = printable area), or None when it has to be a picture."""
+        aw, ah = W / sc * vector.MM, H / sc * vector.MM
+        if sheets:
+            with LOCK:
+                out = fitz.open()
+                page = out.new_page(width=aw, height=ah)
+            nup_vector(page, 0, 0, sheets[i], W, H, sc, nargs, grid, lay, src)
+        else:
+            f, p, vk = pages[i]
+            if f["kind"] != "pdf" or vk or not (page_items(i) is None or f'{f["id"]}:{p}' in keep):
+                return None
+            num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
+            with LOCK:
+                one = src.page(f["path"], p)
+                out = vector.area_page(one, aw, ah, mode, pct, turn, True, should_turn)
+                if num:
+                    vector.stamp(out[0], num)
+        with LOCK:
+            return out.tobytes(garbage=3, deflate=True)
 
     def run():
         try:
@@ -1665,12 +1947,17 @@ def do_print():
                              "duplex": d.get("duplex", "off"), "orient": orient}, fresh=True)
             area_mm = area["aw"]
             if sheets:
-                grid = nup_grid(nup, area["aw"], area["ah"], nup_asp(*sheets[0][0]))
-                provider = lambda i, W, H, m: nup_sheet(sheets[i], W, H, m, W / area_mm, nargs, grid)
+                grid = nup_grid(nup, area["aw"], area["ah"], nup_cell_asp(sheets[0][0], lay, area["aw"], area["ah"]))
+                picture = lambda i, W, H, m: nup_sheet(sheets[i], W, H, m, W / area_mm, nargs, grid, lay)
             else:
-                provider = lambda i, W, H, m: sheet(pages[i][0], pages[i][1], W, H, m, mode, W / area_mm, pct,
-                                                    numspec({**nargs, "nn": i + 1} if lay else nargs, pages[i][0]["id"], pages[i][1]),
-                                                    items=page_items(i), turn=turn)
+                grid = None
+                picture = lambda i, W, H, m: sheet(pages[i][0], pages[i][1], W, H, m, mode, W / area_mm, pct,
+                                                   numspec({**nargs, "nn": i + 1} if lay else nargs, pages[i][0]["id"], pages[i][1]),
+                                                   items=page_items(i), turn=turn)
+
+            def provider(i, W, H, m):
+                return vector_page(i, W, H, W / area_mm, grid) or picture(i, W, H, m)
+
             printing.print_job(
                 d["printer"], d.get("paper"), color, d.get("duplex", "off"), orient, pcopies,
                 len(sheets) if sheets else len(pages), provider,
@@ -1679,6 +1966,9 @@ def do_print():
             job_end(jid, state="done")
         except Exception as e:
             job_end(jid, state="error", error=str(e))
+        finally:
+            with LOCK:
+                src.close()
 
     threading.Thread(target=run, daemon=True).start()
     return jsonify(id=jid)
@@ -1836,12 +2126,12 @@ def save_pdf():
               "duplex": "off", "orient": orient, "w": d.get("w", 210), "h": d.get("h", 297)}
     base = safe_pdf_name(d.get("name"))
     nup = get_nup(d.get("nup"))
-    sheets = nup_groups([(f, p) for f, p, _ in pages], nup) if nup > 1 else None   # N pages on one sheet
-    if sheets:
-        lay = {}
+    sheets = nup_groups([(f, p, vk, (i + 1) if lay else None) for i, (f, p, vk) in enumerate(pages)], nup) if nup > 1 else None   # N pages on one sheet
     jid = new_job({"state": "run", "done": 0, "total": len(sheets) if sheets else len(pages)})
 
     page_items = job_items(pages, lay)
+    keep = set(d.get("keep") or [])   # pages Transform did not change
+    src = vector.Sources()
 
     def run():
         tmp = None
@@ -1856,10 +2146,32 @@ def save_pdf():
             with LOCK:
                 doc = fitz.open()
             try:
-                grid = nup_grid(nup, a["aw"], a["ah"], nup_asp(*sheets[0][0])) if sheets else None
+                grid = nup_grid(nup, a["aw"], a["ah"], nup_cell_asp(sheets[0][0], lay, a["aw"], a["ah"])) if sheets else None
                 for i in range(len(sheets) if sheets else len(pages)):
+                    if sheets and color:
+                        with LOCK:
+                            page = doc.new_page(width=pt_w, height=pt_h)
+                        nup_vector(page, a["ox"] * vector.MM, a["oy"] * vector.MM, sheets[i], AW, AH, sc,
+                                   nargs, grid, lay, src)
+                        JOBS[jid].update(done=i + 1)
+                        continue
+                    if not sheets and color:
+                        f, p, vk = pages[i]
+                        if f["kind"] == "pdf" and not vk and (page_items(i) is None or f'{f["id"]}:{p}' in keep):
+                            num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
+                            with LOCK:
+                                page = doc.new_page(width=pt_w, height=pt_h)
+                                aw, ah = a["aw"] * vector.MM, a["ah"] * vector.MM
+                                one = src.page(f["path"], p)
+                                tile = vector.area_page(one, aw, ah, mode, pct, turn, True, should_turn)
+                                if num:
+                                    vector.stamp(tile[0], num)
+                                x, y = a["ox"] * vector.MM, a["oy"] * vector.MM
+                                vector.put(page, fitz.Rect(x, y, x + aw, y + ah), tile)
+                            JOBS[jid].update(done=i + 1)
+                            continue
                     if sheets:
-                        pg = nup_sheet(sheets[i], AW, AH, not color, sc, nargs, grid)
+                        pg = nup_sheet(sheets[i], AW, AH, not color, sc, nargs, grid, lay)
                     else:
                         f, p, vk = pages[i]
                         num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
@@ -1879,6 +2191,7 @@ def save_pdf():
             finally:
                 with LOCK:
                     doc.close()
+                    src.close()
             os.replace(tmp, path)
             tmp = None
             job_end(jid, state="done", path=path)
