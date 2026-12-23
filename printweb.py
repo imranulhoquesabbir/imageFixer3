@@ -330,6 +330,29 @@ def _sync_session(server, dlg, pairs, live):
         return bool(server.ORDER)
 
 
+def original_page(f, card, pdf_src):
+    """A PDF page that was not edited goes to the print screen as the PDF page itself (text stays text, not a
+    picture). Edited pages and ordinary pictures are returned unchanged."""
+    info = pdf_src.get(card.path)
+    try:
+        if not info or card.is_edited() or os.path.getmtime(card.path) != info[2]:
+            return f
+        pdf, idx = info[0], info[1]
+        dst = os.path.splitext(card.path)[0] + ".pdf"
+        if not os.path.isfile(dst):
+            import fitz
+            from pcprint import server
+            with server.LOCK:                              # fitz is not thread safe
+                with fitz.open(pdf) as src, fitz.open() as one:
+                    src.bake()                             # filled form fields / comments stay visible
+                    one.insert_pdf(src, from_page=idx, to_page=idx)
+                    one.save(dst + ".tmp", garbage=3, deflate=True)
+            os.replace(dst + ".tmp", dst)
+        return dst
+    except Exception:
+        return f                                           # worst case: printed as a picture, like before
+
+
 def open_print_screen(win, settings, files, ticked=None, uids=None, live=None):
     """Shows the PC Print screen with these picture files (all open pictures, in order, so each page keeps its own
     number). ticked = the files that start ticked (None = all). Returns False when it cannot start (the caller then

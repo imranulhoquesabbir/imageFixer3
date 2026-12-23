@@ -1,5 +1,6 @@
 """Main window: header, slide-able cards, thumbnail strip, tray, drag & drop, saving."""
 import os
+import shutil
 import tempfile
 import time
 
@@ -579,6 +580,7 @@ class MainWindow(QMainWindow):
         core.purge_dir(core.ORIG_DIR, older_than=6 * 3600)
         self._replace_ok = False                   # 'Save replaces the original' was confirmed in this session
         self._pdf_n = 0
+        self._pdf_src = {}                         # picture of a PDF page -> (PDF copy, page index, picture time)
         self._origin = {}                          # path -> 'phone' / 'paste' for pictures that have no file of their own
         self._add_queue = []                       # pictures waiting to get their card (added in small slices)
         self._add_total = 0
@@ -1589,7 +1591,12 @@ class MainWindow(QMainWindow):
             name = os.path.basename(pdf)
 
             def work(progress, pdf=pdf, out_dir=out_dir):
-                return core.pdf_to_pictures(pdf, out_dir, progress)
+                pages = core.pdf_to_pictures(pdf, out_dir, progress)
+                copy = os.path.join(out_dir, "source.pdf")       # kept for printing untouched pages as real text
+                shutil.copyfile(pdf, copy)
+                for i, p in enumerate(pages):
+                    self._pdf_src[p] = (copy, i, os.path.getmtime(p))
+                return pages
 
             def done(pages, name=name):
                 self.say("%s: %d page(s) opened as pictures." % (name, len(pages)))
@@ -2115,6 +2122,7 @@ class MainWindow(QMainWindow):
             chosen = {c.uid for c in cards}
 
             def show(files):
+                files = [printweb.original_page(f, c, self._pdf_src) for f, c in zip(files, everything)]
                 pairs = [(f, c) for f, c in zip(files, everything) if f and os.path.isfile(f)]
                 ticked = {f for f, c in pairs if c.uid in chosen}
                 if not ticked:

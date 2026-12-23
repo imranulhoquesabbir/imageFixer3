@@ -5,6 +5,7 @@ src = sys.argv[1]
 dst = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pcprint")
 os.makedirs(os.path.join(dst, "static"), exist_ok=True)
 shutil.copy(os.path.join(src, "printing.py"), os.path.join(dst, "printing.py"))
+shutil.copy(os.path.join(src, "vector.py"), os.path.join(dst, "vector.py"))
 shutil.copy(os.path.join(src, "static", "index.html"), os.path.join(dst, "static", "index.html"))
 
 s = open(os.path.join(src, "server.py"), encoding="utf-8").read()
@@ -17,7 +18,7 @@ def rep(s, a, b):
     assert s.count(a) == 1, a
     return s.replace(a, b)
 
-s = rep(s, "import printing\nimport updatemgr\n", "from . import printing\n")
+s = rep(s, 'import printing\nimport vector\nimport updatemgr\n', 'from . import printing\nfrom . import vector\n')
 s = rep(s, "app.register_blueprint(updatemgr.bp)   # auto update routes (/api/update...), PC window only\n", "")
 s = rep(s, 'updatemgr.HOOKS["busy"] = lambda: any(j.get("state") == "run" for j in list(JOBS.values()))\nupdatemgr.HOOKS["files"] = lambda: len(FILES)\n', "")
 s = rep(s, '''def res(p):
@@ -120,7 +121,7 @@ s = rep(s, '''    page = "index.html" if origin() == "pc" else "phone.html"
     return r''')
 s = rep(s, '@app.get("/")\ndef index():', '''# Inside Image Fixer: no phone link and no PC Print auto update (Image Fixer has its own)
 EMBED_HEAD = ("<script>window.EMBED=1</script>"
-              "<style>#bph,#phpanel,#upddd{display:none!important}</style>")
+              "<style>#bph,#phpanel,#upddd{display:none!important}#close{display:inline-flex!important}</style>")
 
 
 @app.get("/")
@@ -139,17 +140,32 @@ open(os.path.join(dst, "__init__.py"), "w").write('"""The PrintMerged / PC Print
 # index.html: do not start the auto update checks / start-with-windows lookup inside Image Fixer
 p = os.path.join(dst, "static", "index.html")
 h = open(p, encoding="utf-8").read()
-h = rep(h, "(async()=>{initAuto();upLoad();svLoad();", "(async()=>{if(!window.EMBED){initAuto();upLoad()}svLoad();")
-# Image Fixer opens straight on the preview page (step 2); "Back to pages" still goes to the page list
-h = rep(h, "await refresh(true);setInterval(", "await refresh(true);if(window.EMBED){try{const u=await (await api('/api/untick')).json();FILES.forEach(f=>{if(u.includes(f.id))for(let p=0;p<f.pages;p++)DESEL.add(key(f.id,p))});renderPages()}catch{}if(FILES.length)go(2)}setInterval(")
-# Image Fixer window: Esc / Back go straight back to Image Fixer (the page list is of no use there), same keys as Image Fixer
+h = rep(h, "(async()=>{initAuto();initTray();upLoad();svLoad();", "(async()=>{if(!window.EMBED){initAuto();initTray();upLoad()}svLoad();")
+# pictures Image Fixer did not choose start unticked; the back button leads to Image Fixer
+h = rep(h, "await refresh(true);await uiRestore();", "await refresh(true);await uiRestore();if(window.EMBED){{const b=$('#close');b.title='Back to Image Fixer (Esc)';const l=b.querySelector('.lbl2');if(l)l.textContent='Back'}try{const u=await (await api('/api/untick')).json();FILES.forEach(f=>{if(u.includes(f.id))for(let p=0;p<f.pages;p++)DESEL.add(key(f.id,p))});renderPages();updateCount();if(STEP===2)pvRefresh()}catch{}if(FILES.length&&STEP!==2)go(2)}")
+# Image Fixer window: Esc / Back go straight back to Image Fixer, same keys as Image Fixer
 h = rep(h, "async function api(url,opt){return fetch(url,opt)}\n", "async function api(url,opt){return fetch(url,opt)}\nfunction embedCmd(c){try{fetch('/api/embed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:c})})}catch{}}   // Image Fixer window: close / full screen\n")
 h = rep(h, "$('#close').onclick=()=>go(1);", "$('#close').onclick=()=>window.EMBED?embedCmd('close'):go(1);")
-h = rep(h, """    if(!$('#numpanel').hidden)$('#numpanel').hidden=true;else if(TF.on&&TF.sel){TF.sel=null;tfSelChanged()}else if(STEP===2)go(1);
+h = rep(h, """  else if(e.key==='Escape'){
+    if(!$('#numpanel').hidden)$('#numpanel').hidden=true;else if(TF.on&&TF.sel){TF.sel=null;tfSelChanged()}
   }
 });
-""", "    if(PC.open)return;   // the perspective-crop window handles its own Escape\n    const t=e.target;\n    if(window.EMBED&&t&&/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)){t.blur();return}\n    if(!$('#numpanel').hidden)$('#numpanel').hidden=true;else if(TF.on&&TF.sel){TF.sel=null;tfSelChanged()}else if(window.EMBED)embedCmd('close');else if(STEP===2)go(1);\n  }\n});\ndocument.addEventListener('keydown',e=>{   // Image Fixer window: the same important keys as in Image Fixer\n  if(!window.EMBED||PC.open)return;\n  if(e.key==='F11'){e.preventDefault();embedCmd('full');return}\n  if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return;\n  const k=e.key.toLowerCase();\n  if(k==='s'){e.preventDefault();$('#bsave').click()}          // Ctrl+S = Save PDF\n  else if(k==='o'){e.preventDefault();$('#add').click()}       // Ctrl+O = Add files\n  else if(k==='w'){e.preventDefault();embedCmd('close')}       // Ctrl+W = back to Image Fixer\n});\n")
-h = rep(h, "await refresh(true);if(window.EMBED){try{const u=",
-        "await refresh(true);if(window.EMBED){{const b=$('#close');b.title='Back to Image Fixer (Esc)';const l=b.querySelector('.lbl2');if(l)l.textContent='Back'}try{const u=")
+""", """  else if(e.key==='Escape'){
+    if(PC.open)return;   // the perspective-crop window handles its own Escape
+    const t=e.target;
+    if(window.EMBED&&t&&/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)){t.blur();return}
+    if(!$('#numpanel').hidden)$('#numpanel').hidden=true;else if(TF.on&&TF.sel){TF.sel=null;tfSelChanged()}else if(window.EMBED)embedCmd('close');
+  }
+});
+document.addEventListener('keydown',e=>{   // Image Fixer window: the same important keys as in Image Fixer
+  if(!window.EMBED||PC.open)return;
+  if(e.key==='F11'){e.preventDefault();embedCmd('full');return}
+  if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return;
+  const k=e.key.toLowerCase();
+  if(k==='s'){e.preventDefault();$('#bsave').click()}          // Ctrl+S = Save PDF
+  else if(k==='o'){e.preventDefault();$('#add').click()}       // Ctrl+O = Add files
+  else if(k==='w'){e.preventDefault();embedCmd('close')}       // Ctrl+W = back to Image Fixer
+});
+""")
 open(p, "w", encoding="utf-8").write(h)
 print("ok", len(s.splitlines()), "lines in server.py")
