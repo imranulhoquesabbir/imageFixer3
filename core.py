@@ -1303,6 +1303,23 @@ def light_ink_mask(lum_small):
     return np.asarray(mi, dtype=np.float32) / 255.0
 
 
+def photocopy(img):
+    """One click for any colour page: clean white paper with dark writing / lines, ready for a photocopier."""
+    rgb = img.convert("RGB")
+    W, H = rgb.size
+    k = min(1.0, 1600.0 / max(W, H))
+    small = rgb.resize((max(8, round(W * k)), max(8, round(H * k))), Image.Resampling.BOX)
+    # paper colour and light: thin dark writing is removed (max then min), the rest is smoothed
+    bg = small.filter(ImageFilter.MaxFilter(15)).filter(ImageFilter.MinFilter(15)).filter(ImageFilter.GaussianBlur(5))
+    n = np.asarray(rgb, dtype=np.float32) / np.maximum(np.asarray(bg.resize((W, H), Image.Resampling.BILINEAR), dtype=np.float32), 1.0)
+    n = np.minimum(n, 1.0)
+    paper = np.asarray(bg, dtype=np.float32).reshape(-1, 3).mean(axis=0)
+    v = n[..., int(paper.argmax())]                            # the colour the paper is brightest in: least grain
+    v = np.minimum(v, n.mean(axis=-1) + 0.22)                  # coloured ink (a red stamp) does not vanish
+    v = np.clip((v - 0.55) / (0.90 - 0.55), 0.0, 1.0)
+    return Image.fromarray((v * 255.0 + 0.5).astype(np.uint8)).convert("RGB")
+
+
 def remove_shadow(img, strength=1.0, progress=None, opts=None):
     """'Scan' look: shadows and grey paper become white, writing / lines / shapes stay and get clearer.
     strength 0..1: how far the paper is pushed to white and the ink darkened.

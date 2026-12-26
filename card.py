@@ -1914,6 +1914,12 @@ class Card(QWidget):
         # ---------------- Shadow
         pg, lay = self._page()
         lay.addWidget(self._scope_label())
+        self.btnCopy = QPushButton("Photocopy look  (one click)")
+        self.btnCopy.setProperty("accent", True)
+        self.btnCopy.setMinimumHeight(40)
+        self.btnCopy.setToolTip("Any colour page: white paper, dark writing. Ctrl+Z to undo.")
+        self.btnCopy.clicked.connect(self._photocopy_click)
+        lay.addWidget(self.btnCopy)
         shparts = {}
         gn, gln = self._group_box("Newspaper / Book page", collapsible=False)
         hn = QLabel("For a photo of a newspaper or a book page: the text and the shapes stay as they are, the page turns white. "
@@ -6711,6 +6717,19 @@ class Card(QWidget):
                         msg=None if live else "Shadow removed. Move the sliders to change it, Ctrl+Z to undo.")
 
     MANUAL_SHADOW = ("flat", "flat_size", "shlift", "white", "black")
+
+    def _photocopy_click(self):
+        if not self._loaded:
+            return
+        src, sel = self.base, self.sel
+
+        def make(progress):
+            new = core.photocopy(src)
+            if sel is not None:                      # only the selected part
+                new = Image.composite(new, src, self._mask_img(sel, src.size))
+            return new
+
+        self._edit_base("Making a photocopy", make, msg="Photocopy look applied. Ctrl+Z to undo.")
 
     def _news_click(self):
         """One click: the strength is found from the picture, then the slider can take it up or down."""
