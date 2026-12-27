@@ -682,6 +682,7 @@ def push_num(num):
                 old = json.load(fh)
         except Exception:
             old = {}
+        num["only"] = bool((old.get("num") or {}).get("only"))
         if old.get("num") == num:
             return
         old["num"] = num
@@ -1878,6 +1879,17 @@ def job_numargs(d):
             "nmargin": nd.get("margin"), "nbold": "1" if nd.get("bold") else "0"}
 
 
+def job_nums(d, count, lay):
+    """Page number of every sheet of a print / save job (None = take it from the place in the whole document).
+    The window sends them for Transform jobs: unticked pages still count there."""
+    nums = d.get("nums")
+    if isinstance(nums, list) and len(nums) == count and all(type(n) is int and n > 0 for n in nums):
+        return nums
+    if (d.get("num") or {}).get("only"):
+        return list(range(1, count + 1))   # only the printed pages are counted
+    return [i + 1 if lay else None for i in range(count)]
+
+
 def job_items(pages, lay):
     """page_items(i) for a print / save job: the Transform pictures of sheet i (None = normal page, [] = blank page)."""
     def page_items(i):
@@ -1905,8 +1917,9 @@ def do_print():
     nup = get_nup(d.get("nup"))
     sheets, pcopies = None, copies
     lay = d.get("layout") if isinstance(d.get("layout"), dict) else {}   # only sent when Transform changes are in use
+    nums = job_nums(d, len(pages), lay)
     if nup > 1:   # N pages on one sheet; copies of a short job fill the sheet (see nup_plan)
-        sheets, pcopies = nup_plan([(f, p, vk, (i + 1) if lay else None) for i, (f, p, vk) in enumerate(pages)], nup, copies)
+        sheets, pcopies = nup_plan([(f, p, vk, nums[i]) for i, (f, p, vk) in enumerate(pages)], nup, copies)
     jid = new_job({"state": "run", "done": 0, "total": (len(sheets) if sheets else len(pages)) * pcopies})
     color = d.get("color") == "color"
     profile = find_profile(d.get("printer", ""), d.get("profile"))  # None = normal way
@@ -1931,7 +1944,7 @@ def do_print():
             f, p, vk = pages[i]
             if f["kind"] != "pdf" or vk or not (page_items(i) is None or f'{f["id"]}:{p}' in keep):
                 return None
-            num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
+            num = numspec({**nargs, "nn": nums[i]} if nums[i] else nargs, f["id"], p)
             with LOCK:
                 one = src.page(f["path"], p)
                 out = vector.area_page(one, aw, ah, mode, pct, turn, True, should_turn)
@@ -1952,7 +1965,7 @@ def do_print():
             else:
                 grid = None
                 picture = lambda i, W, H, m: sheet(pages[i][0], pages[i][1], W, H, m, mode, W / area_mm, pct,
-                                                   numspec({**nargs, "nn": i + 1} if lay else nargs, pages[i][0]["id"], pages[i][1]),
+                                                   numspec({**nargs, "nn": nums[i]} if nums[i] else nargs, pages[i][0]["id"], pages[i][1]),
                                                    items=page_items(i), turn=turn)
 
             def provider(i, W, H, m):
@@ -2121,12 +2134,13 @@ def save_pdf():
     pct = get_pct(d.get("pct"))
     turn = get_turn(d.get("turn"))
     lay = d.get("layout") if isinstance(d.get("layout"), dict) else {}
+    nums = job_nums(d, len(pages), lay)
     nargs = job_numargs(d)
     area_q = {"printer": d.get("printer", ""), "paper": d.get("paper"), "color": "color" if color else "mono",
               "duplex": "off", "orient": orient, "w": d.get("w", 210), "h": d.get("h", 297)}
     base = safe_pdf_name(d.get("name"))
     nup = get_nup(d.get("nup"))
-    sheets = nup_groups([(f, p, vk, (i + 1) if lay else None) for i, (f, p, vk) in enumerate(pages)], nup) if nup > 1 else None   # N pages on one sheet
+    sheets = nup_groups([(f, p, vk, nums[i]) for i, (f, p, vk) in enumerate(pages)], nup) if nup > 1 else None   # N pages on one sheet
     jid = new_job({"state": "run", "done": 0, "total": len(sheets) if sheets else len(pages)})
 
     page_items = job_items(pages, lay)
@@ -2158,7 +2172,7 @@ def save_pdf():
                     if not sheets and color:
                         f, p, vk = pages[i]
                         if f["kind"] == "pdf" and not vk and (page_items(i) is None or f'{f["id"]}:{p}' in keep):
-                            num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
+                            num = numspec({**nargs, "nn": nums[i]} if nums[i] else nargs, f["id"], p)
                             with LOCK:
                                 page = doc.new_page(width=pt_w, height=pt_h)
                                 aw, ah = a["aw"] * vector.MM, a["ah"] * vector.MM
@@ -2174,7 +2188,7 @@ def save_pdf():
                         pg = nup_sheet(sheets[i], AW, AH, not color, sc, nargs, grid, lay)
                     else:
                         f, p, vk = pages[i]
-                        num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
+                        num = numspec({**nargs, "nn": nums[i]} if nums[i] else nargs, f["id"], p)
                         pg = sheet(f, p, AW, AH, not color, mode, sc, pct, num, items=page_items(i), turn=turn)
                     paper = Image.new(pg.mode, (W, H), 255 if pg.mode == "L" else (255, 255, 255))
                     paper.paste(pg, (ox, oy))
